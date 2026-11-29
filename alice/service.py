@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import config as appconfig
-from . import consolidation, loop, maintenance, observation, persona, persona_mode_install, persona_reset, skills, thought
+from . import conversation_mode, consolidation, loop, maintenance, observation, persona, persona_mode_install, persona_reset, skills, thought
 from .config import Config, load
 from .channels import ChannelCoordinator, ChannelError
 from .config_edit import (ConfigConflict, revision, replace_llm_values, replace_channels,
@@ -249,6 +249,7 @@ class ChatService:
                 "turns": turns,
                 "persona": persona_status,
                 "session_epoch": self._channels.epoch,
+                "conversation_mode": conversation_mode.current(self.store),
                 "user_intro_pending": (persona_status["installed"] and turns == 0
                                        and self.store.meta_get(user_intro.META_KEY) is None
                                        and self.store.conn.execute(
@@ -543,6 +544,7 @@ class ChatService:
             try:
                 from . import activity
                 result["thought_state"] = activity.presentation_state(self.store)
+                result["conversation_mode"] = conversation_mode.current(self.store)
             finally:
                 self._lock.release()
         return result
@@ -646,6 +648,10 @@ class ChatService:
 
     def observer_persona_operations(self, *, scope=None, limit="20") -> dict:
         return self._observer_read(observation.persona_operations, scope=scope, limit=limit)
+
+    def observer_persona_library(self, *, scope=None, group=None, revision=None) -> dict:
+        return self._observer_read(observation.persona_library, scope=scope, cfg=self.cfg,
+                                   group=group, revision=revision)
 
     def observer_context_basis(self, *, scope=None, limit="10") -> dict:
         return self._observer_read(observation.context_basis, scope=scope, limit=limit)
@@ -805,25 +811,32 @@ class ChatService:
                 self.cfg.context.reply_annotation_review = enabled
 
     def lab_data_metadata(self, topic, *, scope=None, include_titles=False):
-        def project(store):
-            if topic == "memory":
-                return observation.lab_memory_metadata(store, include_titles=include_titles)
-            items = []
-            for row in store.conn.execute(
-                    "SELECT q.id,q.version,q.status,q.origin,q.updated_at,w.kind FROM thought_questions q "
-                    "LEFT JOIN v2_question_waits w ON w.question_id=q.id "
-                    "WHERE q.epoch=? AND q.question<>'' ORDER BY q.updated_at DESC LIMIT 40",
-                    (store.meta_get("session_epoch"),)):
-                items.append(dict(row))
-            if include_titles:
-                from . import thought_workspace as thoughts
-                visible = {row["id"]: row for row in thoughts.question_rows(store, include_closed=True)
-                           if row["question"] and thoughts.valid_basis(store, json.loads(row["basis"]))}
-                for item in items:
-                    if row := visible.get(item["id"]):
-                        item.update(question=row["question"], next_step=row["next_step"])
-            return {"items": items}
-        return self._observer_read(project, scope=scope)
+        if topic == "tools":
+            return self._observer_read(observation.lab_tools, scope=scope)
+        if topic == "sources":
+            return self._observer_read(observation.lab_sources, scope=scope, discovery=self._discovery, cfg=self.cfg)
+
+        if topic == "thought_history":
+            return self._observer_read(observation.lab_thought_history, scope=scope)
+        reader = observation.lab_memory_metadata if topic == "memory" else observation.lab_thoughts
+        return self._observer_read(reader, scope=scope, include_titles=include_titles)
+
+    def lab_thought_detail(self, *, scope=None, kind, id, version=None):
+        reader = (self._autonomy.observation_detail if kind in ("run", "invitation", "intent", "contact")
+                  else observation.lab_thought_detail)
+        return self._observer_read(reader, scope=scope, kind=kind, id=id, version=version)
+
+    def lab_thought_action(self, action, payload):
+        from .lab_observation import validate_thought_action
+        validate_thought_action(action, payload)
+        return self._autonomy.access(action, payload, snapshot=False)
+
+    def lab_source_detail(self, topic, *, scope=None, id):
+        if topic == "learning_detail":
+            return self._observer_read(observation.lab_learning_detail, scope=scope, id=id, cfg=self.cfg)
+        reader = {"source_detail": observation.lab_source_detail, "insight_detail": observation.lab_insight_detail,
+                  "candidate_detail": observation.lab_candidate_detail}[topic]
+        return self._observer_read(reader, scope=scope, id=id)
 
     def _admit_background_model(self, store):
         from .background_runtime import in_background, reserve_model
@@ -888,6 +901,13 @@ class ChatService:
         """Cancellation is an event, never a wait for the conversation Store lock."""
         return self._discovery.chat_control(payload, cancel=cancel)
 
+    def diary(self, before: int | None = None) -> dict:
+        from .sleep_diary import view
+        if before is not None and (type(before) is not int or not 1 <= before <= 2**63 - 1):
+            raise ValueError("日记页码无效")
+        with self._lock:
+            return {"session_epoch": self.store.meta_get("session_epoch"), **view(self.store, before)}
+
     def maintenance(self, action: str = "status", payload=None) -> dict:
         """双维护命令面（设计草案 §5）：预览/排队/状态/回退。
 
@@ -899,6 +919,8 @@ class ChatService:
         if not isinstance(payload, dict):
             raise ValueError("维护参数无效")
         with self._lock:
+            if "session_epoch" in payload:
+                self._channels.check_epoch(payload["session_epoch"])
             if action == "status":
                 return maintenance.status_view(self.store, self.cfg)
             if action == "preview_compact":
@@ -1404,6 +1426,7 @@ class ChatService:
                 if prior is not None:
                     return self._replayed_result(prior)
                 self._require_material_mode_clear_locked()
+                request["conversation_mode"] = conversation_mode.current(self.store)
                 self._workers.validate_chat_target_locked(request)
                 accepted = self._channels.accept_locked(request)
                 if on_accepted is not None:
@@ -1461,7 +1484,7 @@ class ChatService:
         source_warning = None
         source_ids, source_explicit, search_session = [], False, None
         settings = {}
-        if not self._foreground_cli:
+        if not self._foreground_cli and request["conversation_mode"] == conversation_mode.DAILY:
             try:
                 source_ids, source_explicit = self._discovery.select_for_chat_locked(request)
             except Exception:
@@ -1485,6 +1508,7 @@ class ChatService:
                 source_allow_external_recall=source_explicit, source_usage_out=source_usage,
                 search_session=search_session, tool_round_limit=settings.get("tool_round_limit", 4),
                 worker_session=None if self._foreground_cli else self._workers.prepare_chat_locked(request),
+                mode=request["conversation_mode"],
                 working_set=None if self._foreground_cli else self._context_workspace,
                 reply_cache=None if self._foreground_cli else self._reply_cache,
                 store_lock=self._lock,
@@ -1540,6 +1564,19 @@ class ChatService:
         return result
 
     # ---------- 设置 ----------
+
+    def conversation_mode(self, payload: dict) -> dict:
+        if (not isinstance(payload, dict) or set(payload) != {"mode", "session_epoch"}
+                or not isinstance(payload["session_epoch"], str)
+                or payload["mode"] not in (conversation_mode.DAILY, conversation_mode.WORK)):
+            raise ValueError("对话模式设置无效")
+        with self._lock:
+            self._channels.check_epoch(payload["session_epoch"])
+            if self._channels.closing:
+                raise ChannelError(503, "draining", "Alice 正在关闭")
+            self._require_material_mode_clear_locked()
+            self.store.meta_set(conversation_mode.KEY, payload["mode"])
+            return {"conversation_mode": payload["mode"]}
 
     def local_channel_settings(self) -> dict:
         """Body/credential-free GUI switch state; reading never connects QQ."""

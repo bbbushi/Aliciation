@@ -378,9 +378,14 @@ class ChannelCoordinator:
         return copy.deepcopy(view)
 
     def accept_locked(self, request):
+        from .conversation_mode import WORK, current
+
+        request.setdefault("conversation_mode", current(self.service.store))
         self.check_epoch(request["session_epoch"])
         if request["channel_id"] != "gui":
             self.authorize(request["channel_id"])  # Recheck after the switch's shared admission slot.
+            if request["conversation_mode"] == WORK:
+                raise ChannelError(409, "work_mode_paused", "Alice 正在工作模式，QQ 聊天暂时暂停")
         now = time.time()
         with self.service.store.conn:
             self.service.store.conn.execute(

@@ -110,9 +110,33 @@ def active_url(root):
     return None
 
 
-def open_from_alice(root):
+def open_lab_page(url, pair):
+    if pair:
+        origin, token = url.split("/#", 1)
+        conn = http.client.HTTPConnection("127.0.0.1", int(origin.rsplit(":", 1)[1]), timeout=4)
+        try:
+            headers = {"Origin": origin, "X-Alice-Lab": token, "Content-Type": "application/json"}
+            conn.request("POST", "/api", '{"action":"connection"}', headers)
+            reply = conn.getresponse()
+            connection = json.loads(reply.read(8192))
+            if connection.get("mode") == "isolated" and pair.get("mode") in {"thoughts", "sources"}:
+                return 2
+            if connection.get("mode") != "isolated":
+                key = f"{pair['port']}:{pair['token']}"
+                conn.request("POST", "/api", json.dumps({"action": "pair", "params": {"key": key}}), headers)
+                response = conn.getresponse()
+                if response.status != 200 or json.loads(response.read(8192)).get("mode") not in {"metadata", "body", "thoughts", "sources"}:
+                    return 1
+        except (OSError, ValueError, http.client.HTTPException):
+            return 1
+        finally:
+            conn.close()
+    return 0 if webbrowser.open(url, new=2) else 1
+
+
+def open_from_alice(root, pair=None):
     if url := active_url(root):
-        return 0 if webbrowser.open(url, new=2) else 1
+        return open_lab_page(url, pair)
     options = {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "--no-open"],
                      cwd=HERE, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -120,7 +144,7 @@ def open_from_alice(root):
     deadline = time.monotonic() + 6
     while time.monotonic() < deadline:
         if url := active_url(root):
-            return 0 if webbrowser.open(url, new=2) else 1
+            return open_lab_page(url, pair)
         time.sleep(.12)
     return 1
 
@@ -164,8 +188,9 @@ class Lab:
         if self.session is not None:
             self.close_pipe()
         if self.pair is not None:
-            result = self.observe("schedule", {})
-            return {key: result[key] for key in ("mode", "expires_at")} | {"connection_id": self.connection_id}
+            result = self.observe("context_status", {})
+            return {key: result[key] for key in ("mode", "expires_at")} | {
+                "connection_id": self.connection_id, "manage_thoughts": result.get("manage_thoughts") is True}
         return {"mode": None}
 
     def pipe(self, op, **params):
@@ -199,10 +224,13 @@ class Lab:
             if reply.get("status") != "ok":
                 raise ReadError(reply.get("code") or "read_failed", reply.get("error", "读取未完成"))
             return {"mode": "isolated", "result": reply["result"]}
+        return self._paired_request(target, "read", {"topic": topic, "params": params})
+
+    def _paired_request(self, target, route, payload):
         port, token = target
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=6)
         try:
-            connection.request("POST", "/api/lab/v1/read", json.dumps({"topic": topic, "params": params}),
+            connection.request("POST", f"/api/lab/v1/{route}", json.dumps(payload),
                                {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
             response = connection.getresponse()
             raw = response.read(MAX_RESULT + 1)
@@ -238,10 +266,11 @@ class Lab:
             if not match or not 1 <= int(match[1]) <= 65535:
                 raise ValueError("请从 Alice 复制完整的观察授权码")
             pair = (int(match[1]), match[2])
-            result = self.observe("schedule", {}, pair=pair)
+            result = self.observe("context_status", {}, pair=pair)
             self.pair = pair
             self.connection_id = uuid.uuid4().hex
-            return {key: result[key] for key in ("mode", "expires_at")} | {"connection_id": self.connection_id}
+            return {key: result[key] for key in ("mode", "expires_at")} | {
+                "connection_id": self.connection_id, "manage_thoughts": result.get("manage_thoughts") is True}
         if action == "disconnect":
             self.pair = None
             self.connection_id = None
@@ -254,8 +283,15 @@ class Lab:
             if body.get("connection_id") is not None and body["connection_id"] != self.connection_id:
                 raise ReadError("connection_changed", "观察连接已变化，请重新打开观测器", 409)
             return self.observe(body.get("topic"), params)
+        if action == "thought_action":
+            if not self.connection_id or body.get("connection_id") != self.connection_id:
+                raise ReadError("connection_changed", "观察连接已变化，请重新打开观测器", 409)
+            payload = {"action": body.get("command"), "params": params}
+            if self.pair is not None:
+                return self._paired_request(self.pair, "thought-action", payload)
+            return self.pipe("lab_control", action="thought_action", params=payload)
         if self.pair is not None:
-            raise ValueError("日常连接只读")
+            raise ValueError("此操作仅用于隔离测试")
         if action == "control":
             command = body.get("command")
             reply = self.pipe("lab_control", action=command, params=params)
@@ -367,7 +403,14 @@ def main():
         print("已注册。可在 Alice 的「设置 → 外部观察」打开 Lab。")
         return 0
     if args.open_from_alice:
-        return open_from_alice(root)
+        raw = b"" if sys.stdin.isatty() else sys.stdin.buffer.read(257)
+        pair = json.loads(raw) if raw and len(raw) <= 256 else None
+        if raw and (not isinstance(pair, dict) or set(pair) not in ({"port", "token"}, {"port", "token", "mode"})
+                    or pair.get("mode", "thoughts") not in ("thoughts", "sources")
+                    or type(pair["port"]) is not int or not 1 <= pair["port"] <= 65535
+                    or not isinstance(pair["token"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", pair["token"])):
+            return 1
+        return open_from_alice(root, pair)
     with instance_lease(root) as owned:
         if not owned:
             if not args.no_open and not args.backend and (url := active_url(root)):

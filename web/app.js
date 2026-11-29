@@ -14,7 +14,17 @@ let exitPromptPending = false;
 let activity = null;
 let syncTimer = null;
 let uncertainSend = null;
+
+window.addEventListener("alice:before-dev-reload", (event) => {
+  if (busy || uncertainSend || composerWorkerReference || shuttingDown) event.preventDefault();
+});
+window.addEventListener("alice:before-dev-reopen", (event) => {
+  if (shuttingDown || (!busy && (uncertainSend || composerWorkerReference))) event.preventDefault();
+});
 let composerWorkerReference = null;
+let conversationMode = null;
+let modeWriting = false;
+let modeWriteGeneration = 0;
 let deliveryRefreshIndex = 0;
 let sourceRefreshIndex = 0;
 let sourceProjectionVersion = 0;
@@ -160,6 +170,7 @@ function renderComposerWorkerReference() {
 }
 
 function setComposerWorkerReference(value) {
+  if (conversationMode !== "work") return false;
   if (!state || !sessionEpoch || value?.session_epoch !== sessionEpoch) {
     toast("会话尚未同步或已经更换，请同步记录后重新选择任务。"); return false;
   }
@@ -189,6 +200,10 @@ function confirmComposerRequest(requestId) {
 
 async function openReferencedWorkerTask(taskId, collaborator = "dsh-agent") {
   if (!validWorkerTarget({ task_id: taskId, collaborator })) return;
+  if (conversationMode !== "work") {
+    window.AliceUI?.openSettings("mode");
+    return;
+  }
   if (typeof window.AliceWorkers?.openTask !== "function") { toast("协作会话入口尚未就绪，请刷新页面。"); return; }
   try { await window.AliceWorkers.openTask(taskId, collaborator); }
   catch { toast("暂时无法打开这项协作任务，请稍后同步记录。"); }
@@ -319,10 +334,12 @@ function turnSentences(raw) {
   return out;
 }
 
-function renderTurnBubbles(node, raw) {
+function renderTurnBubbles(node, raw, { incoming = false } = {}) {
   node.dataset.raw = raw || "";
   const parts = turnSentences(raw);
   const meta = node.querySelector(":scope > .message-meta");
+  const ink = incoming && followingLatest && !document.hidden
+    && document.documentElement.dataset.theme === "work" && document.documentElement.dataset.motion === "on";
   let existing = [...node.querySelectorAll(":scope > .txt")];
   while (existing.length > parts.length) existing.pop().remove();
   parts.forEach((piece, i) => {
@@ -332,15 +349,23 @@ function renderTurnBubbles(node, raw) {
       el.className = "txt";
       node.insertBefore(el, meta ?? null);
     }
-    if (el.textContent !== piece) el.textContent = piece;
+    if (el.textContent !== piece) {
+      if (ink && piece.trim() && !el.textContent) el.classList.add("work-ink-reveal");
+      el.textContent = piece;
+    }
   });
   node.classList.toggle("silence", !(raw || "").trim());
 }
 
 /* 历史同步与句级揭示共存：正在按节奏揭示的轮次，内容对齐进缓冲而不是整段覆盖打断节奏。 */
 function renderTurnText(node, text) {
-  if (revealActive(node)) revealSync(node, text, (container, shown) => { renderTurnBubbles(container, shown); scrollBottom(); });
+  if (revealActive(node)) revealSync(node, text, renderIncomingReply);
   else renderTurnBubbles(node, text);
+}
+
+function renderIncomingReply(node, text) {
+  renderTurnBubbles(node, text, { incoming: true });
+  scrollBottom();
 }
 
 function bubble(role, text, { animate = false } = {}) {
@@ -364,6 +389,7 @@ function bubble(role, text, { animate = false } = {}) {
 
 function clearMessageArrival(event) {
   if (event.animationName === "message-arrive") event.target.classList.remove("message-arriving");
+  if (event.animationName === "work-ink-arrive") event.target.classList.remove("work-ink-reveal");
 }
 $("#msgs").addEventListener("animationend", clearMessageArrival);
 $("#msgs").addEventListener("animationcancel", clearMessageArrival);
@@ -383,8 +409,10 @@ function sysline(text) {
 }
 
 function updateChatEmpty() {
+  const isEmpty = historyLoaded && !$("#msgs").querySelector(".msg");
+  $("#chat").dataset.empty = String(isEmpty);
   const empty = $("#chat-empty");
-  if (empty) empty.classList.toggle("hidden", !historyLoaded || !!$("#msgs").querySelector(".msg"));
+  if (empty) empty.classList.toggle("hidden", !isEmpty);
 }
 
 function updateLatestButton() {
@@ -413,10 +441,11 @@ function resizeComposer() {
 }
 
 function connectionStatus(message, kind = "ready") {
-  const status = $("#connection-status");
-  if (!status) return;
-  status.textContent = message;
-  status.dataset.state = kind;
+  for (const status of [$("#connection-status"), $("#work-connection-status")]) {
+    if (!status) continue;
+    if (status.textContent !== message) status.textContent = message;
+    status.dataset.state = kind;
+  }
 }
 
 function renderMemory(m) {
@@ -721,21 +750,23 @@ function renderActivity() {
   if (activity.thought_state && root.dataset.thoughtActivity !== activity.thought_state) {
     root.dataset.thoughtActivity = activity.thought_state;
   }
-  window.AliceChatSearch?.observeActivity(activity);
+  if (conversationMode !== "work") window.AliceChatSearch?.observeActivity(activity);
   connectionStatus(activity.status === "draining" ? "正在关闭"
     : activity.status === "busy" ? "正在处理" : "本机已连接",
   activity.status === "draining" ? "waiting" : activity.status === "busy" ? "busy" : "ready");
   const fromQQ = String(activity.channel || activity.active_channel || "").startsWith("qq");
   el.textContent = activity.status === "draining" ? "服务正在关闭，暂停接收新消息"
     : activity.status === "busy" ? (fromQQ ? "QQ 消息处理中；你可以先写好下一句话" : "Alice 正在处理消息；输入会保留")
-      : activity.channels_enabled ? "QQ 与本机共用同一段对话" : "";
+      : activity.channels_enabled && conversationMode !== "work" ? "QQ 与本机共用同一段对话" : "";
   el.classList.toggle("hidden", !el.textContent);
   $("#send").disabled = busy || shuttingDown || activity.status === "busy" || activity.status === "draining";
 }
 
 async function refreshActivity() {
   if (shuttingDown) return;
+  const modeGeneration = modeWriteGeneration;
   activity = await api("/api/chat/activity");
+  if (!modeWriting && modeGeneration === modeWriteGeneration) applyConversationMode(activity.conversation_mode);
   renderActivity();
   return activity;
 }
@@ -750,6 +781,7 @@ function resetHistory(epoch) {
   sessionEpoch = epoch || null;
   historyCursor = 0;
   turnNodes.clear();
+  renderWorkIndex();
   requestNodes.clear();
   uncertainSend = null;
   composerWorkerReference = null;
@@ -861,6 +893,7 @@ async function syncHistory({ reset = false } = {}) {
     }
   } finally {
     syncingHistory = false;
+    renderWorkIndex();
   }
 }
 
@@ -905,6 +938,7 @@ async function confirmQQReset() {
 async function boot() {
   connectionStatus("正在连接", "waiting");
   state = await api("/api/state");
+  applyConversationMode(state.conversation_mode);
   $("#boot-status")?.classList.add("hidden");
   connectionStatus("本机已连接");
   setChatNotice("");
@@ -916,6 +950,7 @@ async function boot() {
 
 async function startChat(s) {
   state = s;
+  applyConversationMode(s.conversation_mode);
   const url = new URL(location.href);
   if (url.searchParams.has("setup")) {
     url.searchParams.delete("setup");
@@ -2637,20 +2672,263 @@ async function loadRuntimeInfo() {
 }
 
 async function loadSettings() {
-  const thinking = $("#thinking");
-  thinking.disabled = true;
+  const controls = [$("#thinking"), $("#work-thinking")];
+  controls.forEach((select) => { select.disabled = true; });
   try {
     const d = await api("/api/settings");
     if (d.thinking !== "on" && d.thinking !== "off") throw new Error("思考深度状态无效");
-    thinking.value = d.thinking;
-    thinking.disabled = false;
+    controls.forEach((select) => { select.value = d.thinking; select.disabled = false; });
   } catch (e) {
     toast("读取设置失败：" + e.message, 4000);
   }
 }
 
+function syncAgentSettings() {
+  const visible = conversationMode === "work" && !$("#settings-modal").classList.contains("hidden")
+    && $('.settings-nav [data-settings="mode"]').getAttribute("aria-pressed") === "true";
+  window.AliceWorkers?.setSettingsVisible(visible && $("#work-dsh").open);
+  window.AliceClaudeSettings?.setVisible(visible && $("#work-claude")?.open);
+}
+
+function setWorkAgentsOpen(open) {
+  $("#work-agents").toggleAttribute("data-open", open);
+  $("#work-agents-toggle").setAttribute("aria-expanded", String(open));
+}
+
+const workSidebarKey = "alice.ui.work-sidebar";
+function setWorkSidebar(collapsed) {
+  const button = $("#work-sidebar-toggle");
+  const label = collapsed ? "展开对话索引" : "收起对话索引";
+  $("#app").toggleAttribute("data-work-sidebar-collapsed", collapsed);
+  button.setAttribute("aria-expanded", String(!collapsed));
+  button.setAttribute("aria-label", label);
+  button.title = label;
+}
+try { setWorkSidebar(localStorage.getItem(workSidebarKey) === "collapsed"); }
+catch { /* The work layout remains usable without local storage. */ }
+$("#work-sidebar-toggle").onclick = () => {
+  const collapsed = !$("#app").hasAttribute("data-work-sidebar-collapsed");
+  setWorkSidebar(collapsed);
+  try { localStorage.setItem(workSidebarKey, collapsed ? "collapsed" : "expanded"); }
+  catch { /* Keep the current layout in this window. */ }
+  if (followingLatest) scrollBottom();
+};
+
+function focusWorkChat(target) {
+  if ($("#app").classList.contains("nav-open")) $("#nav-backdrop").click();
+  target.focus({ preventScroll: true });
+}
+
+function showWorkTurn(turn) {
+  if (!turn.isConnected) return;
+  const list = $("#work-index-list");
+  list.querySelector('[aria-current="true"]')?.removeAttribute("aria-current");
+  list.querySelector(`[data-turn="${turn.dataset.turnId}"]`)?.setAttribute("aria-current", "true");
+  turn.tabIndex = -1;
+  focusWorkChat(turn);
+  turn.scrollIntoView({ block: "start" });
+}
+
+function renderWorkIndex() {
+  if (conversationMode !== "work") return;
+  const list = $("#work-index-list");
+  const selected = list.querySelector('[aria-current="true"]')?.dataset.turn;
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.turn : null;
+  const entries = [...turnNodes.values()].filter((turn) => turn.isConnected && turn.classList.contains("user")).slice(-24).reverse();
+  const buttons = entries.map((turn) => {
+    const title = turn.querySelector(".txt")?.textContent.trim().replace(/\s+/g, " ") || "对话记录";
+    const entry = document.createElement("button");
+    entry.className = "work-index-item";
+    entry.type = "button";
+    entry.dataset.turn = turn.dataset.turnId;
+    entry.title = title;
+    entry.textContent = title;
+    if (entry.dataset.turn === selected) entry.setAttribute("aria-current", "true");
+    entry.onclick = () => showWorkTurn(turn);
+    return entry;
+  });
+  if (buttons.length !== list.children.length || buttons.some((entry, i) =>
+    entry.dataset.turn !== list.children[i].dataset.turn || entry.textContent !== list.children[i].textContent)) {
+    list.replaceChildren(...buttons);
+    buttons.find((entry) => entry.dataset.turn === focused)?.focus({ preventScroll: true });
+  }
+  $("#work-index-empty").hidden = buttons.length > 0;
+}
+
+function applyConversationMode(mode) {
+  if (!["daily", "work"].includes(mode)) return;
+  const previousMode = conversationMode;
+  const changed = conversationMode !== mode;
+  conversationMode = mode;
+  const work = mode === "work", label = work ? "工作模式" : "日常模式";
+  const toggle = $("#conversation-work-enabled"), button = $("#conversation-mode-open");
+  toggle.checked = work;
+  toggle.disabled = modeWriting;
+  document.documentElement.dataset.conversationMode = mode;
+  button.textContent = label;
+  button.setAttribute("aria-label", `当前为${label}，打开对话模式设置`);
+  $("#conversation-agents").hidden = !work;
+  if (!changed) return;
+  if (previousMode && !$("#settings-modal").classList.contains("hidden")) closeSettings();
+  window.dispatchEvent(new Event("alice:conversation-mode"));
+  $("#input").placeholder = work ? "描述要完成的任务…" : "把此刻的想法告诉 Alice…";
+  if (previousMode && !$("#app").classList.contains("hidden")) resizeComposer();
+  setWorkAgentsOpen(false);
+  $("#work-model-menu").open = false;
+  if (!work && $("#work-command-dialog").open) $("#work-command-dialog").close();
+  if (work) {
+    window.AliceQQ?.close();
+    window.AliceChatSearch?.reset();
+    renderWorkIndex();
+    api("/api/model-config", { headers: { "X-Alice-Intent": "model-config" } })
+      .then((config) => { if (conversationMode === "work") renderWorkModelName(config); }).catch(() => {});
+  }
+  if (!modeWriting) $("#conversation-mode-status").textContent = "";
+  window.AliceWorkers?.setWorkMode(work);
+  if (!work && composerWorkerReference && !busy && !uncertainSend) {
+    composerWorkerReference = null;
+    renderComposerWorkerReference();
+    toast("已清除任务引用，输入文字仍保留。");
+  }
+  syncAgentSettings();
+}
+
+$("#conversation-mode-open").onclick = () => window.AliceUI?.openSettings("mode");
+$("#work-focus-input").onclick = () => focusWorkChat($("#input"));
+$("#work-agents-toggle").onclick = () => {
+  const open = !$("#work-agents").hasAttribute("data-open");
+  window.AliceWorkers?.close(false);
+  setWorkAgentsOpen(open);
+  if (open) $("#work-agents-close").focus({ preventScroll: true });
+};
+$("#work-agents-close").onclick = () => {
+  setWorkAgentsOpen(false);
+  $("#work-agents-toggle").focus({ preventScroll: true });
+};
+$("#work-agents-backdrop").onclick = () => $("#work-agents-close").click();
+$("#work-agents").addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && $("#work-agents").hasAttribute("data-open")) $("#work-agents-close").click();
+});
+$("#work-agent-settings").onclick = () => window.AliceUI?.openSettings("mode");
+const workModelMenu = $("#work-model-menu");
+workModelMenu.addEventListener("toggle", () => { if (workModelMenu.open) loadSettings(); });
+workModelMenu.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !workModelMenu.open) return;
+  event.preventDefault();
+  event.stopPropagation();
+  workModelMenu.open = false;
+  $("#work-model-settings").focus({ preventScroll: true });
+});
+document.addEventListener("pointerdown", (event) => {
+  if (workModelMenu.open && !workModelMenu.contains(event.target)) workModelMenu.open = false;
+});
+$("#work-model-configure").onclick = () => {
+  workModelMenu.open = false;
+  window.AliceUI?.openSettings("general");
+};
+{
+  const dialog = $("#work-command-dialog");
+  const query = $("#work-command-query");
+  const results = $("#work-command-results");
+  function renderCommands() {
+    const commands = [
+      ["写任务", "操作", () => focusWorkChat($("#input"))],
+      ["回到最新消息", "操作", () => { scrollBottom(true); focusWorkChat($("#msgs")); }],
+      ["Agent 协作", "操作", () => {
+        if (!$("#work-agents").hasAttribute("data-open") || $("#app").classList.contains("workers-open")) {
+          window.AliceWorkers?.close(false);
+          setWorkAgentsOpen(true);
+        }
+        $("#work-agents-close").focus({ preventScroll: true });
+      }],
+      ["模型与推理", "操作", () => window.AliceUI?.openSettings("general")],
+    ];
+    for (const entry of $("#work-index-list").children) {
+      const turn = turnNodes.get(Number(entry.dataset.turn));
+      if (turn && turn.dataset.sourceBound !== "true" && turn.dataset.workerBound !== "true")
+        commands.push([entry.textContent, "消息", () => showWorkTurn(turn)]);
+    }
+    const needle = query.value.trim().toLocaleLowerCase();
+    results.replaceChildren(...commands.filter(([label]) => label.toLocaleLowerCase().includes(needle)).map(([label, kind, action]) => {
+      const button = document.createElement("button");
+      const text = document.createElement("span");
+      const category = document.createElement("small");
+      button.type = "button";
+      text.textContent = label;
+      category.textContent = kind;
+      button.append(text, category);
+      button.onclick = () => { dialog.close(); action(); };
+      return button;
+    }));
+    $("#work-command-empty").hidden = results.childElementCount > 0;
+  }
+  function openCommands() {
+    if (conversationMode !== "work" || !state || $("#app").classList.contains("hidden")
+        || $("#app").inert || document.querySelector("dialog[open]")) return;
+    if ($("#app").classList.contains("nav-open")) $("#nav-backdrop").click();
+    workModelMenu.open = false;
+    query.value = "";
+    renderCommands();
+    dialog.showModal();
+  }
+  $("#work-command-open").onclick = openCommands;
+  $("#work-command-close").onclick = () => dialog.close();
+  query.addEventListener("input", renderCommands);
+  dialog.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      dialog.close();
+      return;
+    }
+    const buttons = [...results.children];
+    if (!buttons.length) return;
+    if (event.key === "Enter" && event.target === query) {
+      event.preventDefault();
+      buttons[0].click();
+    } else if (["ArrowDown", "ArrowUp"].includes(event.key)) {
+      const index = buttons.indexOf(document.activeElement);
+      const next = event.key === "ArrowDown" ? buttons[index + 1] : (index < 0 ? buttons.at(-1) : buttons[index - 1]);
+      (next || query).focus();
+      event.preventDefault();
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (conversationMode !== "work" || event.repeat || event.isComposing || event.altKey || event.shiftKey
+        || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k"
+        || $("#app").inert || $("#app").classList.contains("hidden") || document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    openCommands();
+  });
+}
+$("#work-dsh").addEventListener("toggle", syncAgentSettings);
+$("#work-claude").addEventListener("toggle", syncAgentSettings);
+$("#conversation-work-enabled").onchange = async (event) => {
+  const toggle = event.currentTarget;
+  const mode = toggle.checked ? "work" : "daily";
+  const status = $("#conversation-mode-status");
+  modeWriting = true;
+  modeWriteGeneration++;
+  toggle.disabled = true;
+  status.textContent = "正在切换…";
+  try {
+    const data = await postJSON("/api/conversation-mode", { mode, session_epoch: sessionEpoch || state?.session_epoch });
+    applyConversationMode(data.conversation_mode);
+    status.textContent = mode === "work" ? "已切换到工作模式" : "已切换到日常模式";
+  } catch (error) {
+    status.textContent = "暂未确认切换：" + error.message;
+  } finally {
+    modeWriting = false;
+    modeWriteGeneration++;
+    applyConversationMode(conversationMode);
+    if (document.activeElement === document.body && toggle.getClientRects().length) toggle.focus({ preventScroll: true });
+    refreshActivity().catch(() => {});
+  }
+};
+
 function closeSettings() {
   $("#settings-modal").classList.add("hidden");
+  window.AliceDiary?.setSettingsVisible(false);
   window.AliceDiscovery?.setSettingsVisible(false);
   window.AliceWorkers?.setSettingsVisible(false);
   window.AliceClaudeSettings?.setVisible(false);
@@ -2691,18 +2969,23 @@ $("#settings-modal").addEventListener("click", (e) => {
   if (e.target.id === "settings-modal") closeSettings();
 });
 
-$("#thinking").onchange = async () => {
-  const thinking = $("#thinking");
-  thinking.disabled = true;
+$("#thinking").onchange = $("#work-thinking").onchange = async (event) => {
+  const controls = [$("#thinking"), $("#work-thinking")];
+  controls.forEach((select) => { select.disabled = true; });
   try {
-    const d = await postJSON("/api/settings", { thinking: thinking.value });
-    thinking.value = d.thinking;
-    thinking.disabled = false;
+    const d = await postJSON("/api/settings", { thinking: event.currentTarget.value });
+    controls.forEach((select) => { select.value = d.thinking; select.disabled = false; });
   } catch (e) {
     toast(e.message);
     loadSettings();
   }
 };
+
+function renderWorkModelName(config) {
+  const model = $("#work-model-name");
+  model.textContent = config.chat_model || "模型与推理";
+  model.title = model.textContent;
+}
 
 const MODEL_PRESETS = {
   deepseek: {base_url: "https://api.deepseek.com"},
@@ -2832,6 +3115,7 @@ async function loadModelSettings() {
   modelResult("正在读取本机配置…", "working");
   try {
     const d = await api("/api/model-config", {headers: {"X-Alice-Intent": "model-config"}});
+    renderWorkModelName(d);
     savedModelConfig = d;
     modelRevision = d.revision;
     const provider = MODEL_PRESETS[d.provider] ? d.provider : d.base_url ? "" : "deepseek";
@@ -2931,6 +3215,7 @@ $("#model-save").onclick = async () => {
   let saved = false;
   try {
     const d = await postModel("/api/model-config", modelPayload());
+    renderWorkModelName(d);
     saved = true;
     modelRevision = d.revision;
     savedModelConfig = d;
@@ -3193,10 +3478,32 @@ function suspendUnconfirmedReply(node) {
   }
 }
 
+function addWorkToolStep(node, name) {
+  const labels = { dispatch_worker: "派发 Agent 任务", send_worker_message: "补充 Agent 任务", worker_task_status: "读取任务状态",
+    worker_task_read: "读取 Agent 结果", cancel_worker_task: "请求停止 Agent", memory_search: "检索记忆", history_search: "检索对话" };
+  let group = node.querySelector(".work-tool-group");
+  if (!group) {
+    group = document.createElement("details");
+    group.className = "work-tool-group work-only";
+    group.open = true;
+    const summary = document.createElement("summary");
+    summary.onclick = () => { group.dataset.userToggled = ""; };
+    group.append(summary, document.createElement("ul"));
+    node.insertBefore(group, node.querySelector(".txt"));
+  }
+  const list = group.lastElementChild;
+  const step = document.createElement("li");
+  step.textContent = labels[name] || name;
+  list.append(step);
+  group.firstElementChild.textContent = `工具调用 · ${list.childElementCount} 次`;
+}
+
 function handleEvent(ev, node, userNode, requestId, sourceVersion) {
   if (ev.type === "done" || ev.type === "error") {
     replyMotion(node, false);
     window.AliceWorkers?.refreshAfterTurn();
+    const tools = node.querySelector(".work-tool-group");
+    if (tools && !tools.hasAttribute("data-user-toggled")) tools.open = false;
   }
   const raw = () => node.dataset.raw || "";
   const canReveal = sourceVersion === sourceProjectionVersion
@@ -3220,10 +3527,15 @@ function handleEvent(ev, node, userNode, requestId, sourceVersion) {
       think.open = false;
       node.dataset.thinkCollapsed = "1";
     }
-    revealPush(node, ev.text, (container, shown) => renderTurnBubbles(container, shown));
+    revealPush(node, ev.text, conversationMode === "work" ? renderIncomingReply : renderTurnBubbles);
     scrollBottom();
   } else if (ev.type === "tool") {
     window.AliceWorkers?.noteTool(ev.name);
+    if (conversationMode === "work") {
+      addWorkToolStep(node, ev.name);
+      scrollBottom();
+      return;
+    }
     const toolMessages = {
       remember: "（正在整理可保存的记忆…）",
       discovery_search: "（正在查找资料…）",
@@ -3237,13 +3549,17 @@ function handleEvent(ev, node, userNode, requestId, sourceVersion) {
   } else if (ev.type === "search") {
     window.AliceChatSearch?.progress(ev, node);
   } else if (ev.type === "reply_saved") {
-    sysline("（回复已保存；正在整理记忆与来源审核，稍候即完成…）");
+    if (conversationMode === "work") {
+      const progress = $("#chat-activity");
+      progress.textContent = "回复已保存，正在收尾…";
+      progress.classList.remove("hidden");
+    } else sysline("（回复已保存；正在整理记忆与来源审核，稍候即完成…）");
   } else if (ev.type === "meta") {
     sysline(ev.text);
   } else if (ev.type === "done") {
     if (ev.discard_preview) discardTurnReveal(node);
     if (canReveal) {
-      if (ev.reply) revealSync(node, ev.reply, (container, shown) => { renderTurnBubbles(container, shown); scrollBottom(); });
+      if (ev.reply) revealSync(node, ev.reply, renderIncomingReply);
       else revealFlush(node);
       revealComplete(node.querySelector("details.think .r-txt"));
       if (!raw().trim() && !revealActive(node)) renderTurnBubbles(node, "（沉默）");
@@ -3268,10 +3584,157 @@ function handleEvent(ev, node, userNode, requestId, sourceVersion) {
   }
 }
 
+const slashInput = $("#input");
+const slashMenu = $("#composer-commands");
+const commandStatus = $("#composer-command-status");
+const slashCommands = new Map([
+  ["compact", { label: "压缩较早的对话上下文", run: runCompact }],
+]);
+let activeSlashOption = -1;
+let slashCommandRunning = false;
+let trackedCompact = null;
+
+function closeSlashMenu() {
+  slashMenu.classList.add("hidden");
+  slashInput.removeAttribute("aria-controls");
+  slashInput.removeAttribute("aria-activedescendant");
+}
+
+function selectSlashOption(index) {
+  activeSlashOption = index;
+  [...slashMenu.children].forEach((option, i) => option.setAttribute("aria-selected", String(i === index)));
+  slashInput.setAttribute("aria-activedescendant", slashMenu.children[index].id);
+}
+
+function renderSlashMenu() {
+  const prefix = slashInput.value.trimStart().match(/^\/([a-z0-9_-]*)$/i);
+  const options = prefix && [...slashCommands].filter(([name]) => name.startsWith(prefix[1].toLowerCase()));
+  if (!options?.length || composing || busy || shuttingDown || slashCommandRunning || !state
+      || document.activeElement !== slashInput) {
+    closeSlashMenu();
+    return;
+  }
+  slashMenu.replaceChildren(...options.map(([name, command]) => {
+    const option = document.createElement("div");
+    option.id = `composer-command-${name}`;
+    option.setAttribute("role", "option");
+    const code = document.createElement("code");
+    code.textContent = `/${name}`;
+    const label = document.createElement("span");
+    label.textContent = command.label;
+    option.append(code, label);
+    option.addEventListener("pointerdown", event => event.preventDefault());
+    option.addEventListener("pointerenter", () => selectSlashOption([...slashMenu.children].indexOf(option)));
+    option.addEventListener("click", () => runSlashCommand(command));
+    return option;
+  }));
+  slashMenu.classList.remove("hidden");
+  slashInput.setAttribute("aria-controls", slashMenu.id);
+  selectSlashOption(0);
+}
+
+async function runSlashCommand(command) {
+  if (slashCommandRunning || busy || shuttingDown) return;
+  closeSlashMenu();
+  slashCommandRunning = true;
+  try { await command.run(); }
+  catch (error) { toast(error.message, 5000); }
+  finally { slashCommandRunning = false; }
+}
+
+const maintenanceAction = (action, epoch) =>
+  postJSON("/api/maintenance", { action, session_epoch: epoch });
+
+async function runCompact() {
+  const epoch = sessionEpoch;
+  const draft = slashInput.value;
+  if (!epoch) {
+    await syncHistory();
+    toast("请确认会话已连接，再调用 /compact。");
+    return;
+  }
+  const preview = await maintenanceAction("preview_compact", epoch);
+  if (sessionEpoch !== epoch || slashInput.value !== draft || busy || shuttingDown) return;
+  const rounds = preview.candidate_rounds?.length ?? 0;
+  if (!rounds) {
+    toast("当前没有可压缩的较早对话。");
+    return;
+  }
+  const confirmed = await confirmAction(
+    `预计压缩 ${rounds} 轮较早的对话，生成后续聊天可用的摘要。原始消息仍可查看。\n预计调用模型 ${preview.estimated_model_calls} 次，可能产生 API 费用。确认排队？`,
+  );
+  if (!confirmed || sessionEpoch !== epoch || busy || shuttingDown) return;
+  let result;
+  try {
+    result = await maintenanceAction("compact", epoch);
+  } catch (error) {
+    if (error.status && error.status < 500) throw error;
+    toast("未能确认压缩任务是否已排队，请稍后再查看。", 5000);
+    return;
+  }
+  if (sessionEpoch !== epoch) return;
+  if (!result.queued) { toast(result.reason || "已有压缩任务在排队或执行。"); return; }
+  if (slashInput.value === draft) {
+    if (uncertainSend) uncertainSend.draftUnchanged = false;
+    slashInput.value = "";
+    resizeComposer();
+  }
+  const task = { id: result.task_id, epoch, deadline: Date.now() + 5 * 60_000 };
+  trackedCompact = task;
+  commandStatus.textContent = `压缩任务 #${task.id} 已排队，将在聊天空闲时执行。`;
+  setTimeout(() => refreshCompactTask(task), 3000);
+}
+
+async function refreshCompactTask(task) {
+  const current = () => {
+    if (trackedCompact !== task) return false;
+    if (sessionEpoch === task.epoch && !shuttingDown) return true;
+    commandStatus.textContent = "";
+    trackedCompact = null;
+    return false;
+  };
+  if (!current()) return;
+  let status;
+  try {
+    const data = await maintenanceAction("status", task.epoch);
+    if (!current()) return;
+    status = data.tasks?.find(item => item.id === task.id && item.kind === "compact");
+  } catch (error) {
+    if (!current()) return;
+    if (error.code === "session_changed") {
+      commandStatus.textContent = "";
+      trackedCompact = null;
+      return;
+    }
+  }
+  const pending = {
+    queued: "已排队，将在聊天空闲时执行。",
+    running: "正在压缩对话。",
+    validating: "正在核对压缩摘要。",
+  };
+  const terminal = {
+    committed: status?.result?.nothing_to_compact ? "目前没有可压缩的对话。" : "已完成，压缩摘要将在后续对话中使用。",
+    failed: "未完成，原始对话仍可查看。",
+    cancelled: "已取消。",
+    stale: "已失效。",
+  };
+  const message = terminal[status?.status] || (Date.now() >= task.deadline ? "暂时无法确认最终结果。" : "");
+  if (message) {
+    commandStatus.textContent = `压缩任务 #${task.id} ${message}`;
+    trackedCompact = null;
+  } else {
+    if (pending[status?.status]) commandStatus.textContent = `压缩任务 #${task.id} ${pending[status.status]}`;
+    setTimeout(() => refreshCompactTask(task), 5000);
+  }
+}
+
 async function send() {
   const input = $("#input");
   const text = input.value.trim();
   if (!state || !text || busy || shuttingDown) return;
+  const command = text.startsWith("/") && slashCommands.get(text.slice(1).toLowerCase());
+  if (command) return runSlashCommand(command);
+  closeSlashMenu();
   if (!sessionEpoch) {
     setChatNotice("请先同步当前会话，核对记录后再点击发送。草稿已保留。");
     await syncHistory();
@@ -3300,7 +3763,7 @@ async function send() {
   const sourceVersion = sourceProjectionVersion;
   uncertainSend = { requestId, text, epoch: epochAtSend, workerReference, draftUnchanged: true };
   renderComposerWorkerReference();
-  window.AliceChatSearch?.begin(requestId, epochAtSend);
+  if (conversationMode !== "work") window.AliceChatSearch?.begin(requestId, epochAtSend);
   $("#chat-new-attempt").classList.add("hidden");
   input.disabled = true;
   $("#send").disabled = true;
@@ -3408,12 +3871,42 @@ $("#send").onclick = send;
 $("#input").addEventListener("input", () => {
   if (uncertainSend) uncertainSend.draftUnchanged = false;
   resizeComposer();
+  renderSlashMenu();
 });
-$("#input").addEventListener("compositionstart", () => { composing = true; });
-$("#input").addEventListener("compositionend", () => { composing = false; resizeComposer(); });
+$("#input").addEventListener("focus", renderSlashMenu);
+$("#input").addEventListener("blur", closeSlashMenu);
+$("#input").addEventListener("compositionstart", () => { composing = true; closeSlashMenu(); });
+$("#input").addEventListener("compositionend", () => { composing = false; resizeComposer(); renderSlashMenu(); });
 window.addEventListener("resize", resizeComposer);
+let workInputWidth = 0;
+new ResizeObserver(([entry]) => {
+  if (conversationMode !== "work" || !entry.contentRect.width || entry.contentRect.width === workInputWidth) return;
+  workInputWidth = entry.contentRect.width;
+  resizeComposer();
+}).observe($("#input"));
 $("#input").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !composing && e.keyCode !== 229) {
+  if (e.isComposing || composing || e.keyCode === 229) return;
+  if (!slashMenu.classList.contains("hidden")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeSlashMenu();
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const count = slashMenu.childElementCount;
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      selectSlashOption((activeSlashOption + step + count) % count);
+      slashMenu.children[activeSlashOption].scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      slashMenu.children[activeSlashOption].click();
+      return;
+    }
+  }
+  if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     send();
   }
@@ -3451,6 +3944,7 @@ boot().catch(showStartupError);
   const settingsModal = byId("settings-modal");
   const settingsNav = settingsModal.querySelector(".settings-nav");
   let settingsRoute = null;
+  const availableSection = (section) => conversationMode === "work" && !["general", "mode"].includes(section) ? "general" : section;
   function revealSettingsButton(button) {
     if (!button || !visible(button)) return;
     const bounds = button.getBoundingClientRect(), viewport = settingsNav.getBoundingClientRect();
@@ -3461,27 +3955,30 @@ boot().catch(showStartupError);
   }
 
   function selectSettingsSection(section) {
-    if (!["general", "appearance", "discovery", "thoughts", "observer", "qq", "workers", "claude", "service"].includes(section)) section = "general";
+    section = availableSection(section);
+    if (!["general", "mode", "appearance", "discovery", "thoughts", "observer", "diary", "qq", "service"].includes(section)) section = "general";
     settingsNav.querySelectorAll("[data-settings]").forEach((el) => el.setAttribute("aria-pressed", String(el.dataset.settings === section)));
     settingsModal.querySelectorAll("[data-settings-section]").forEach((el) => el.classList.toggle("hidden", el.dataset.settingsSection !== section));
     settingsModal.querySelector(".modal-body").scrollTop = 0;
     revealSettingsButton(settingsNav.querySelector(`[data-settings="${section}"]`));
     const showing = !settingsModal.classList.contains("hidden");
+    window.AliceDiary?.setSettingsVisible(section === "diary" && showing);
     window.AliceDiscovery?.setSettingsVisible(section === "discovery" && showing);
-    window.AliceWorkers?.setSettingsVisible(section === "workers" && showing);
-    window.AliceClaudeSettings?.setVisible(section === "claude" && showing);
+    syncAgentSettings();
   }
   window.AliceUI = {
     wizardProgress(node, steps, step) { wizardProgress(node, steps, step); },
     selectSettings(section = "general") {
+      section = availableSection(section);
       if (!settingsRoute?.(section)) selectSettingsSection(section);
     },
     openSettings(section = "general") {
+      section = availableSection(section);
       if (settingsRoute?.(section)) return;
       if (modelWizard && section === "general") { byId("model-wizard-title").focus(); return; }
       settingsModal.classList.remove("hidden");
       selectSettingsSection(section);
-      window.AliceQQ?.open();
+      if (conversationMode !== "work") window.AliceQQ?.open();
       loadSettings();
       loadModelSettings();
       loadRuntimeInfo();
@@ -3499,7 +3996,7 @@ boot().catch(showStartupError);
   });
   settingsNav.addEventListener("keydown", (event) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const buttons = [...settingsNav.querySelectorAll("[data-settings]")], index = buttons.indexOf(event.target);
+    const buttons = [...settingsNav.querySelectorAll("[data-settings]")].filter(visible), index = buttons.indexOf(event.target);
     if (index < 0) return;
     let next;
     if (["ArrowDown", "ArrowRight"].includes(event.key)) next = (index + 1) % buttons.length;
@@ -3522,6 +4019,7 @@ boot().catch(showStartupError);
   new ResizeObserver(() => revealSettingsButton(settingsNav.querySelector('[aria-pressed="true"]'))).observe(settingsNav);
   function setNav(open, returnFocus = true) {
     open = open && narrow.matches;
+    if (open) setWorkAgentsOpen(false);
     app.classList.toggle("nav-open", open);
     byId("nav-backdrop").classList.toggle("hidden", !open);
     byId("nav-toggle").setAttribute("aria-expanded", String(open));
@@ -3648,7 +4146,7 @@ boot().catch(showStartupError);
   function apply() {
     const enabled = preference !== "off" && !reduced.matches && !forcedColors.matches;
     root.dataset.motion = enabled ? "on" : "off";
-    if (!enabled) document.querySelectorAll(".message-arriving").forEach((node) => node.classList.remove("message-arriving"));
+    if (!enabled) document.querySelectorAll(".message-arriving, .work-ink-reveal").forEach((node) => node.classList.remove("message-arriving", "work-ink-reveal"));
     control.value = preference;
     state.textContent = preference === "off" ? ""
       : reduced.matches ? "已跟随系统减少动态效果，当前为静态界面。"
@@ -3672,7 +4170,7 @@ boot().catch(showStartupError);
   forcedColors.addEventListener("change", apply);
   const pause = () => {
     root.dataset.motionPaused = String(document.hidden);
-    if (document.hidden) document.querySelectorAll(".message-arriving").forEach((node) => node.classList.remove("message-arriving"));
+    if (document.hidden) document.querySelectorAll(".message-arriving, .work-ink-reveal").forEach((node) => node.classList.remove("message-arriving", "work-ink-reveal"));
   };
   document.addEventListener("visibilitychange", pause);
   pause();
@@ -3723,7 +4221,7 @@ boot().catch(showStartupError);
   try { preference = normalize(localStorage.getItem(key)); }
   catch { canSave = false; }
   function apply() {
-    root.dataset.theme = preference;
+    root.dataset.theme = conversationMode === "work" ? "work" : preference;
     control.value = preference;
     state.textContent = canSave ? "" : "此浏览器无法保存偏好，当前选择仅在本页生效。";
     state.classList.toggle("hidden", !state.textContent.trim());
@@ -3739,6 +4237,7 @@ boot().catch(showStartupError);
     preference = normalize(event.newValue);
     apply();
   });
+  window.addEventListener("alice:conversation-mode", apply);
   apply();
 })();
 

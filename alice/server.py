@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlparse
 from .config import Config, PROJECT_ROOT, USER_DIR, load
 from .config_edit import ConfigConflict
 from .channels import ChannelError
+from .dev_web import DevWeb
 from .local_connector import ConnectorSpec, LocalConnectorManager
 from .runtime_paths import runtime_distribution
 from .service import ChatService
@@ -29,7 +30,7 @@ REQUEST_IO_TIMEOUT = 30.0
 CHANNEL_PREFIX = "/api/channels/v1"
 TUI_PREFIX = "/api/tui/v1"
 GUI_READ_PATHS = {"/api/state", "/api/history", "/api/persona", "/api/settings",
-                  "/api/metrics", "/api/chat/activity", "/api/user-intro"}
+                  "/api/metrics", "/api/chat/activity", "/api/user-intro", "/api/diary"}
 GUI_WRITE_PATHS = {"/api/persona", "/api/seed", "/api/reset", "/api/settings",
                    "/api/metrics/toggle", "/api/persona/expression",
                    "/api/persona/expression-update", "/api/persona/residency",
@@ -138,7 +139,7 @@ class _DrainingHTTPServer(TrackedConnections, ThreadingHTTPServer):
 
 
 def make_handler(svc: ChatService, gate: _ShutdownGate, runtime_info: dict, connectors=None,
-                 *, terminal=False, on_stop=None):
+                 *, terminal=False, on_stop=None, dev_web: DevWeb | None = None, dev_host=None):
     observation_grant = None if terminal else ObservationGrant(svc)
 
     class Handler(BaseHTTPRequestHandler):
@@ -171,6 +172,88 @@ def make_handler(svc: ChatService, gate: _ShutdownGate, runtime_info: dict, conn
                 self._json({"error": "not found"}, 404)
             else:
                 self._send(200, path.read_bytes(), ctype)  # _send 已全局 Cache-Control: no-store
+
+        def _dev_asset(self, path: str) -> bool:
+            revision_endpoint = path == "/__alice_dev__/revision"
+            client_script = path == "/__alice_dev__/reload.js"
+            asset = dev_web.asset("index.html" if path == "/" else path.removeprefix("/"))
+            if asset is None and not (revision_endpoint or client_script):
+                return False
+            host = f"127.0.0.1:{self.server.server_port}"
+            if (self.headers.get_all("Host") != [host]
+                    or (revision_endpoint and not self._trusted_intent("dev-reload"))):
+                self._json({"error": "local development only"}, 403)
+                return True
+            if client_script:
+                self._file("dev-reload.js", "application/javascript; charset=utf-8")
+                return True
+            try:
+                if revision_endpoint:
+                    watcher = dev_host.backend_watch if dev_host is not None else None
+                    self._json({"revision": dev_web.revision(),
+                                "backend_revision": watcher.revision() if watcher else None,
+                                "instance": dev_host.instance_id if watcher else None,
+                                "can_reopen": bool(watcher and getattr(dev_host, "dev_reopen", False))})
+                else:
+                    file, media = asset
+                    if not dev_web.safe_file(file):
+                        raise FileNotFoundError
+                    if file.suffix.lower() == ".html":
+                        revision = dev_web.revision()
+                        body = dev_web.inject(file.read_bytes(), revision)
+                    else:
+                        body = file.read_bytes()
+                    self._send(200, body, media)
+            except FileNotFoundError:
+                self._json({"error": "not found"}, 404)
+            except OSError:
+                self._json({"error": "frontend temporarily unavailable"}, 503)
+            return True
+
+        def _dev_restart(self, *, reopen=False) -> None:
+            if (dev_host is None or dev_host.request_dev_restart is None
+                    or (reopen and not dev_host.dev_reopen)):
+                self._json({"error": "此开发会话不支持后端更新。"}, 404)
+                return
+            if not self._trusted_intent("dev-reload", json_body=True):
+                self._json({"error": "只能从本机开发窗口应用更新。"}, 403)
+                return
+            try:
+                body = self._bounded_body(320 if reopen else 128)
+                revision = body.get("revision")
+                def is_revision(value):
+                    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+                if reopen:
+                    web, loaded = body.get("web_revision"), body.get("loaded_web_revision")
+                    if (set(body) != {"revision", "web_revision", "loaded_web_revision"}
+                            or not is_revision(web) or not is_revision(loaded)
+                            or (revision is not None and not is_revision(revision))):
+                        raise ValueError
+                    if (dev_web.revision() != web
+                            or (revision is None and (web == loaded or dev_host.backend_watch.revision() is not None))):
+                        self._json({"error": "源码已变动，请重新检查后再应用。"}, 409)
+                        return
+                elif set(body) != {"revision"} or not is_revision(revision):
+                    raise ValueError
+                if revision is not None and not dev_host.backend_watch.verify(revision):
+                    self._json({"error": "源码已变动，请重新检查后再应用。"}, 409)
+                    return
+            except SyntaxError as error:
+                file = Path(error.filename or "").name
+                self._json({"error": f"{file} 第 {error.lineno or '?'} 行语法有误，旧后端仍在运行。"}, 422)
+                return
+            except ValueError:
+                self._json({"error": "更新请求无效。"}, 400)
+                return
+            except OSError:
+                self._json({"error": "暂时无法读取本地源码。"}, 503)
+                return
+            accepted = dev_host.request_dev_restart(reopen=True) if reopen else dev_host.request_dev_restart()
+            if accepted:
+                self._json({"status": "restarting"}, 202)
+            else:
+                self._json({"error": "后端正在关闭。"}, 409)
 
         def _body(self) -> dict:
             return self._bounded_body(1024 * 1024)
@@ -223,7 +306,7 @@ def make_handler(svc: ChatService, gate: _ShutdownGate, runtime_info: dict, conn
             """POST helper for shutdown and editable model configuration routes."""
             return self._trusted_intent(intent, json_body=True)
 
-        def _lab_observation(self, *, grant=False):
+        def _lab_observation(self, *, grant=False, thought_action=False):
             if urlparse(self.path).query:
                 raise ValueError("Lab 接口不接受查询参数")
             if grant:
@@ -249,6 +332,16 @@ def make_handler(svc: ChatService, gate: _ShutdownGate, runtime_info: dict, conn
                     or self.headers.get_content_type() != "application/json" or not match):
                 raise ChannelError(403, "observer_only", "仅接受持有授权的本机 Lab 服务")
             body = self._bounded_body(2048)
+            if thought_action:
+                if set(body) != {"action", "params"}:
+                    raise ValueError("思想管理请求格式无效")
+                try:
+                    self._json(observation_grant.thought_action(match[1], body["action"], body["params"]))
+                except ChannelError:
+                    raise
+                except ValueError as exc:
+                    self._json({"error": str(exc), "code": "invalid_request"}, 400)
+                return
             if set(body) != {"topic", "params"}:
                 raise ValueError("观察请求格式无效")
             self._json(observation_grant.read(match[1], body["topic"], body["params"]))
@@ -540,6 +633,8 @@ def make_handler(svc: ChatService, gate: _ShutdownGate, runtime_info: dict, conn
                 self._route_get(path)
 
         def _route_get(self, path: str) -> None:
+            if dev_web is not None and self._dev_asset(path):
+                return
             if path.startswith("/api/channels/"):
                 self._channel_route(path)
                 return
@@ -548,6 +643,12 @@ def make_handler(svc: ChatService, gate: _ShutdownGate, runtime_info: dict, conn
                 return
             if path in ("/", "/index.html"):
                 self._file("index.html", "text/html; charset=utf-8")
+            elif path == "/diary.js":
+                self._file("diary.js", "application/javascript; charset=utf-8")
+            elif path == "/diary.css":
+                self._file("diary.css", "text/css; charset=utf-8")
+            elif path == "/workbench.css":
+                self._file("workbench.css", "text/css; charset=utf-8")
             elif path == "/app.js":
                 self._file("app.js", "application/javascript; charset=utf-8")
             elif path in ("/desktop-chat.html", "/desktop-chat.js", "/desktop-chat.css", "/desktop-settings.js", "/desktop-speech.js"):
@@ -620,6 +721,12 @@ def make_handler(svc: ChatService, gate: _ShutdownGate, runtime_info: dict, conn
                 self._json(self._public_thoughts(svc.thoughts()))
             elif path == "/api/maintenance":
                 self._maintenance_route()
+            elif path == "/api/diary":
+                query = parse_qs(urlparse(self.path).query, keep_blank_values=True, strict_parsing=True)
+                before = query.get("before", [])
+                if set(query) - {"before"} or len(before) > 1:
+                    raise ValueError("日记查询参数无效")
+                self._json(svc.diary(int(before[0]) if before else None))
             elif path == "/api/persona":
                 self._json(svc.persona_view())
             elif path == "/api/settings":
@@ -649,6 +756,9 @@ def make_handler(svc: ChatService, gate: _ShutdownGate, runtime_info: dict, conn
 
         def do_POST(self):
             path = urlparse(self.path).path
+            if dev_web is not None and path in ("/__alice_dev__/restart", "/__alice_dev__/reopen"):
+                self._dev_restart(reopen=path.endswith("/reopen"))
+                return
             if path == "/api/shutdown":
                 self._shutdown()
                 return
@@ -670,13 +780,23 @@ def make_handler(svc: ChatService, gate: _ShutdownGate, runtime_info: dict, conn
                         or len(self.headers.get_all("Origin", [])) != 1
                         or len(self.headers.get_all("X-Alice-Intent", [])) != 1):
                     raise ChannelError(403, "gui_only", "只能在 Alice 设置里打开 Lab")
-                if self._bounded_body(32) != {}:
-                    raise ValueError("打开 Lab 不接受额外参数")
+                body = self._bounded_body(64)
+                if body not in ({}, {"mode": "metadata"}, {"mode": "body"}, {"mode": "thoughts"}, {"mode": "sources"}):
+                    raise ValueError("观察范围无效")
                 from .lab_launcher import open_registered_lab
-                self._json(open_registered_lab())
+                grant = observation_grant.issue(body.get("mode", "metadata"), manage_thoughts=True)
+                pair = {"port": self.server.server_port, "token": grant["token"]}
+                if grant["mode"] in ("thoughts", "sources"):
+                    pair["mode"] = grant["mode"]
+                try:
+                    opened = open_registered_lab(pair)
+                except ChannelError:
+                    observation_grant.revoke(grant["token"])
+                    raise
+                self._json(opened)
                 return
-            if path in ("/api/lab/v1/grant", "/api/lab/v1/read"):
-                self._lab_observation(grant=path.endswith("/grant"))
+            if path in ("/api/lab/v1/grant", "/api/lab/v1/read", "/api/lab/v1/thought-action"):
+                self._lab_observation(grant=path.endswith("/grant"), thought_action=path.endswith("/thought-action"))
                 return
             if path == "/api/thoughts":
                 if not self._trusted_json("thoughts"):
@@ -850,6 +970,10 @@ def make_handler(svc: ChatService, gate: _ShutdownGate, runtime_info: dict, conn
                     self._json({"error": "thinking 仅支持 on/off"}, 400)
                 else:
                     self._json({"thinking": svc.set_thinking(value)})
+            elif path == "/api/conversation-mode":
+                if not self._trusted_json("gui"):
+                    raise ChannelError(403, "gui_only", "只能从本机 GUI 切换对话模式")
+                self._json(svc.conversation_mode(self._bounded_body(512)))
             elif path in ("/api/model-config", "/api/model-config/test", "/api/model-config/models"):
                 if not self._trusted_json("model-config"):
                     self._json({"error": "只能从本机 GUI 修改模型设置"}, 403)
@@ -1120,7 +1244,8 @@ def make_handler(svc: ChatService, gate: _ShutdownGate, runtime_info: dict, conn
 
 
 def run(port: int = DEFAULT_PORT, host: str = "127.0.0.1", open_browser: bool = True,
-        cfg: Config | None = None, config_path: Path | None = None, host_control=None) -> None:
+        cfg: Config | None = None, config_path: Path | None = None, host_control=None,
+        *, dev_web: DevWeb | None = None) -> None:
     if host not in ("127.0.0.1", "localhost"):
         raise ValueError("服务只能监听本机回环地址 127.0.0.1 或 localhost")
     config_path = Path(config_path).resolve() if config_path is not None else USER_DIR / "config.toml"
@@ -1166,7 +1291,8 @@ def run(port: int = DEFAULT_PORT, host: str = "127.0.0.1", open_browser: bool = 
             setup_root=None if frozen else connector_root,
             unavailable_reason="此桌面包尚未适配 QQ 组件" if frozen else ""), svc)
         httpd.RequestHandlerClass = make_handler(
-            svc, gate, {**runtime_info, "distribution": runtime_distribution()}, connectors)
+            svc, gate, {**runtime_info, "distribution": runtime_distribution()}, connectors,
+            dev_web=dev_web, dev_host=host_control if dev_web is not None else None)
         url = f"http://{host}:{httpd.server_port}"
         print(f"=== {svc.cfg.persona.name} 图形界面 ===")
         for line in boot_events:

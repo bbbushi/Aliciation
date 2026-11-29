@@ -6,7 +6,7 @@ one five-module source; no old constitution or interaction rules are appended.
 from __future__ import annotations
 
 import hashlib
-from . import constitution
+from . import constitution, conversation_mode
 
 VERSION = constitution.VERSION
 # Compatibility names: text has one authority in constitution.json.
@@ -47,9 +47,10 @@ def interaction_metadata():
 def build_prefix_plan(cfg, *, name, scope, tool_names=(), worker_tool_names=(),
                       learning_tools=False, memory_mode="direct", has_registry=False,
                       source_packet_count=0, continued_count=0, worker_ref_count=0,
-                      external_recall_allowed=False, source_dependent=False):
+                      external_recall_allowed=False, source_dependent=False, mode=conversation_mode.DAILY):
     blocks = constitution.blocks(name)
     state = {"channel": _CHANNEL_LABELS.get(scope, scope),
+             "conversation_mode": mode,
              "memory_mode": memory_mode, "persona_index_available": has_registry,
              "initial_source_count": source_packet_count,
              "continued_source_count": continued_count,
@@ -57,6 +58,8 @@ def build_prefix_plan(cfg, *, name, scope, tool_names=(), worker_tool_names=(),
     import json
     blocks.append({"kind": "宿主状态", "name": "capability_current",
                    "content": "## 本轮运行状态\n" + json.dumps(state, ensure_ascii=False, separators=(",", ":"))})
+    blocks.append({"kind": "宿主状态", "name": "conversation_mode",
+                   "content": conversation_mode.PROMPTS[mode]})
     if source_dependent:
         blocks.append({"kind": "宿主状态", "name": "source_dependency",
                        "content": "本轮资料按宿主标明的渠道、来源和任务范围使用；需要对外操作时由能力层复核其授权。"})

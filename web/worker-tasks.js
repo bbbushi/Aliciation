@@ -68,6 +68,8 @@
   const policyEnabled = (data = registry) => data?.policy?.enabled === true;
   const managementSettings = () => isDsh ? registry?.task_management : { revision: 0, sync_archive: false, sync_delete: false, capabilities: {} };
   const panel = $("worker-tasks"), app = $("app");
+  const workEntry = document.querySelector(`[data-work-agent="${workerId}"]`);
+  workEntry.setAttribute("aria-controls", panel.id);
   const activeStates = new Set(["queued", "starting", "preparing", "running", "working", "waiting_permission", "collecting", "stopping"]);
   const endedStates = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
   const managementNames = { archive: "归档", restore: "恢复", delete: "删除" };
@@ -168,7 +170,8 @@
   const text = (id, value) => { if ($(id).textContent !== String(value)) $(id).textContent = String(value); };
   const time = (value) => value ? new Date(typeof value === "number" ? value * 1000 : value).toLocaleString("zh-CN", { hour12: false }) : "未记录";
   const state = (value) => states[value] || "状态待确认";
-  const visible = () => !stopped && !document.hidden && (settingsOpened || !app.classList.contains("hidden"));
+  let workMode = false;
+  const visible = () => workMode && !stopped && !document.hidden && (settingsOpened || !app.classList.contains("hidden"));
   const current = (id, generation, session) => opened && !$("workers-detail").classList.contains("hidden") && selection === id && generation === viewGeneration && session === epoch;
   const id = () => crypto.randomUUID();
   function taskContentState(task = {}) {
@@ -478,6 +481,12 @@
     const details = [statusLabel, running ? `${running} 个任务占用执行槽` : "", queued ? `${queued} 个任务排队` : "", unread ? `${unread} 个任务未读` : ""].filter(Boolean).join("，");
     button.setAttribute("aria-label", `${opened ? "收起" : "打开"} ${workerLabel} 会话，${details}`);
     button.title = `${workerLabel} · ${details}。单击查看会话，${avatarSizeHint(button)}，拖动调整位置。`;
+    workEntry.querySelector("small").textContent = !statusFresh || worker?.state === "waiting_permission" ? statusLabel : running || queued
+      ? [running && `${running} 运行中`, queued && `${queued} 排队`].filter(Boolean).join(" · ")
+      : unread ? `${unread} 未读 · ${statusLabel}` : statusLabel;
+    workEntry.dataset.tone = !statusFresh ? "unknown" : worker?.state === "waiting_permission" ? "attention"
+      : running || queued ? "working" : ready ? "ready" : "unknown";
+    workEntry.title = details;
   }
   function setupWorkerWindow() {
     const handle = $("workers-window-handle"), dockButton = $("workers-window-dock");
@@ -538,6 +547,7 @@
     }
     function render() {
       if (closing) return;
+      if (workMode) return;
       if (mode === "docked" && !canDock()) mode = "floating";
       panel.dataset.presentation = mode;
       syncWindowLayout();
@@ -585,7 +595,7 @@
       render();
     }
     handle.addEventListener("pointerdown", (event) => {
-      if (!opened || drag || event.button !== 0 || !event.isPrimary || panel.closest("[inert]")) return;
+      if (workMode || !opened || drag || event.button !== 0 || !event.isPrimary || panel.closest("[inert]")) return;
       // A cancelled gesture may have no trailing click. A new press starts fresh,
       // including a press on the close/dock controls inside the drag handle.
       suppressClick = false;
@@ -930,10 +940,12 @@
     for (const child of [...$("workers-list").children]) if (!shown.has(child.dataset.taskId)) child.remove();
     $("workers-unarchived").setAttribute("aria-pressed", String(!archivedView));
     $("workers-archived").setAttribute("aria-pressed", String(archivedView));
-    text("workers-empty", archivedView ? "还没有已归档任务。归档后的任务保留在这里，可查看、恢复或删除。"
-      : registration()?.available && policyEnabled() ? `还没有未归档任务。在主聊天告诉 Alice 要交给 ${workerLabel} 的工作；也可以切换到“已归档”查看旧记录。`
-      : isDsh ? "还没有未归档任务。请在“设置 → DSH”连接并授权任务范围，然后在主聊天描述目标。"
-      : "还没有未归档任务。请在“设置 → Claude”配置本地 CLI 并授权，然后在主聊天描述目标。");
+    text("workers-empty", archivedView ? "暂无归档" : "暂无会话");
+    const emptyDetail = $("workers-chat-empty");
+    emptyDetail.querySelector("strong").textContent = rows.length ? "选择会话" : archivedView ? "暂无归档任务" : `暂无 ${workerLabel} 任务`;
+    emptyDetail.querySelector("p").textContent = rows.length ? "查看公开消息和执行记录。"
+      : archivedView ? "已归档的任务会显示在这里。"
+      : policyEnabled() ? `在任务对话中告诉 Alice 要交给 ${workerLabel} 的工作。` : "请先在「对话模式」设置协作授权。";
     let unread = 0;
     const worker = registration();
     const running = Number.isSafeInteger(worker?.running) ? worker.running
@@ -1090,7 +1102,7 @@
       : !manageable(task) ? "仅已结束且执行槽已空闲的任务可以归档、恢复或删除；unknown仍不能整理。正文已撤销也可清理。"
       : task.archived ? "已归档，正文保留；恢复只回列表与历史，不会重新执行任务或还原已撤销正文。"
       : task.session_closed ? "原协作会话已关闭，当前任务不能继续派工；记录仍可查看、归档或删除。"
-      : isDsh ? "归档会保留正文并暂停此任务的后续派工；删除无法恢复。同步范围在“设置 → DSH”中选择。"
+      : isDsh ? "归档会保留正文并暂停此任务的后续派工；删除无法恢复。同步范围在「对话模式 → Agent 协作 → DSH」中选择。"
       : "归档、恢复和删除只整理 Alice 中的 Claude 任务记录；不修改 CLI 历史或工作目录。删除无法恢复。");
     if (!management) return;
     const sameTask = task?.task_id === management.taskId && task?.version === management.version;
@@ -1101,7 +1113,7 @@
     const warning = !sameTask || !sameSettings || !samePending ? "任务或同步设置已变化，请返回详情后重新确认。"
       : !manageable(task) ? "任务尚未结束或会话未确认空闲，当前不能执行此操作。"
       : !remoteReady ? (management.pending ? "请先恢复 DSH 连接，再按原同步范围重新确认；此项待确认操作不能改为只处理 Alice。"
-        : "请先在“设置 → DSH”连接支持此操作的版本，或关闭对应同步选项后重新确认。") : "";
+        : "请先在「对话模式 → Agent 协作 → DSH」连接支持此操作的版本，或关闭对应同步选项后重新确认。") : "";
     text("workers-management-warning", warning);
     $("workers-management-submit").disabled = actionBusy || !sameTask || !sameSettings || !samePending || !manageable(task) || !remoteReady;
     $("workers-management-back").disabled = actionBusy;
@@ -1123,7 +1135,7 @@
     text("workers-management-description", `任务 ${task.task_id}：${descriptions[action]}`);
     text("workers-management-scope", syncDsh
       ? `${action === "delete" ? "本次还会永久删除 DSH 对应专属会话，无法恢复。" : `本次还会同步${managementNames[action]} DSH 对应专属会话。`}${management.pending ? "沿用原待确认操作的选择。" : "依据已保存的同步设置。"}`
-      : isDsh ? `本次只处理 Alice，DSH 会话保持不变。${management.pending ? "沿用原待确认操作的选择。" : "同步选项可在“设置 → DSH”中更改。"}`
+      : isDsh ? `本次只处理 Alice，DSH 会话保持不变。${management.pending ? "沿用原待确认操作的选择。" : "同步选项可在「对话模式 → Agent 协作 → DSH」中更改。"}`
       : "本次仅整理 Alice 中的 Claude 任务记录，不修改 Claude CLI 历史或工作目录。");
     text("workers-management-result", "");
     const submit = $("workers-management-submit");
@@ -1697,18 +1709,20 @@
     windowFrame.layout();
   }
   function open() {
-    if (opened) return;
+    if (opened || !workMode) return;
+    for (const [name, controller] of workers) if (name !== workerId) controller.close(false);
     closeFocus = false;
     windowFrame.completeTransition();
     avatarControl.cancel();
     const avatar = $("workers-btn");
-    const origin = getComputedStyle(avatar).visibility === "hidden" ? null
-      : avatar.querySelector(".collaborator-avatar-art").getBoundingClientRect();
     window.AliceObserver?.close(); window.AliceEvaluations?.close(); opened = true;
+    panel.dataset.presentation = "floating";
+    for (const prop of ["left", "top", "right", "bottom", "width", "height", "maxWidth", "maxHeight"]) panel.style[prop] = "";
     panel.classList.remove("hidden"); focusWindow(panel); syncWindowLayout(); avatar.setAttribute("aria-expanded", "true");
-    renderList(); windowFrame.open(origin); avatarControl.layout();
+    workEntry.setAttribute("aria-expanded", "true");
+    renderList(); windowFrame.open(null);
     $("workers-list-view").scrollTop = savedListScroll;
-    $("workers-window-avatar").focus({ preventScroll: true }); poll(true);
+    $("workers-close").focus({ preventScroll: true }); poll(true);
   }
   function close(returnFocus = true) {
     avatarControl.cancel();
@@ -1719,6 +1733,7 @@
     opened = false; closing = true; closeFocus = returnFocus; viewGeneration++; savedListScroll = $("workers-list-view").scrollTop;
     panel.inert = true; panel.dataset.transition = "closing";
     $("workers-btn").setAttribute("aria-expanded", "false");
+    workEntry.setAttribute("aria-expanded", "false");
     const complete = () => {
       if (!closing) return;
       closing = false; delete panel.dataset.transition;
@@ -1731,8 +1746,7 @@
       renderList(); avatarControl.layout();
       if (closeFocus && !stopped && !document.hidden && document.hasFocus() && !settingsOpened && !app.inert && !app.classList.contains("nav-open")
           && (document.activeElement === document.body || panel.contains(document.activeElement))) {
-        const avatar = $("workers-btn");
-        (avatar.getClientRects().length && getComputedStyle(avatar).visibility !== "hidden" ? avatar : $("input")).focus({ preventScroll: true });
+        (workEntry.getClientRects().length ? workEntry : $("work-agents-toggle")).focus({ preventScroll: true });
       }
     };
     windowFrame.close(complete, returnFocus && !stopped && !app.inert && !panel.closest(".nav-open"));
@@ -1775,7 +1789,7 @@
     }
   }
   async function openTask(taskId) {
-    if (stopped || app.inert || app.classList.contains("hidden") || app.classList.contains("nav-open")
+    if (!workMode || stopped || app.inert || app.classList.contains("hidden") || app.classList.contains("nav-open")
         || actionBusy || typeof taskId !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(taskId)) return;
     avatarControl.cancel();
     if (!opened) open();
@@ -1790,7 +1804,7 @@
       }
       if (opened && !app.inert && !actionBusy) {
         await select(taskId);
-        if (opened && !app.inert && selection === taskId && panel.dataset.front === "true") $("workers-window-avatar").focus({ preventScroll: true });
+        if (opened && !app.inert && selection === taskId && panel.dataset.front === "true") $("workers-close").focus({ preventScroll: true });
       }
     } catch (e) { if (opened) status(e.message, true); }
   }
@@ -1980,7 +1994,19 @@
     for (const channel of Object.values(syncState)) channel.nextAt = 0;
     if (polling) pollAgain = true; else schedule(0);
   };
+  workEntry.onclick = () => {
+    if (opened) return close();
+    open();
+  };
   const controller = { close, openTask, setSettingsVisible, readStatus, beginPolicyWrite, endPolicyWrite, undock: windowFrame.undock,
+    setWorkMode(value) {
+      workMode = value;
+      if (value) refresh();
+      else {
+        clearTimeout(timer);
+        close(false);
+      }
+    },
     refresh,
     noteTool(name) {
       if (!["dispatch_worker", "send_worker_message"].includes(name)) return;
@@ -1999,6 +2025,7 @@
   const broadcast = (method, ...args) => { for (const controller of workers.values()) controller[method](...args); };
   window.AliceWorkers = {
     close(returnFocus = true) { broadcast("close", returnFocus); },
+    setWorkMode(value) { broadcast("setWorkMode", value); },
     openTask(taskId, collaborator = "dsh-agent") { return workers.get(collaborator)?.openTask(taskId); },
     setSettingsVisible(value) { workers.get("dsh-agent").setSettingsVisible(value); },
     setToolSettingsVisible(workerId, value) { workers.get(workerId)?.setSettingsVisible(value); },

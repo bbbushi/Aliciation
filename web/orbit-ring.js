@@ -11,9 +11,8 @@
 (() => {
   const root = document.documentElement;
   const ORDER = [
-    ["general", "对话与模型"], ["appearance", "外观"], ["discovery", "联网搜索"],
-    ["observer", "外部观察"], ["qq", "QQ 连接"], ["workers", "DSH 授权"],
-    ["claude", "Claude 授权"], ["thoughts", "思想与探索"],
+    ["general", "对话与模型"], ["mode", "对话模式"], ["appearance", "外观"], ["discovery", "联网搜索"],
+    ["observer", "外部观察"], ["diary", "日记本"], ["qq", "QQ 连接"], ["thoughts", "思想与探索"],
   ];
   const STEP = 360 / ORDER.length;
   let installed = false;      // 环已构建（DOM 已搬移）
@@ -70,7 +69,7 @@
     });
   }
   const N = ORDER.length;
-  const wrapIdx = (i) => ((i % N) + N) % N;                    // 环绕：-1→7、8→0
+  const wrapIdx = (i) => ((i % N) + N) % N;                    // 首尾相接
   const nearestIdx = (i) => i + N * Math.round((idx - i) / N); // 相对当前 idx 的最短旋转等价序号
 
   function setIndex(i, { animate = true } = {}) {
@@ -172,16 +171,6 @@
         anchors.push([sec, sec.parentElement, sec.nextElementSibling]);   // 搬出前记录原位
         frame.appendChild(sec);
       });
-      /* 深链接出口：发现的真实体验页（P2）仍在环外——屏内给一个显式入口，
-         点击 hub 的「内容发现」位（其处理器即 route("discovery")）整体跳转 */
-      if (key === "discovery") {
-        const jump = document.createElement("button");
-        jump.type = "button";
-        jump.className = "orbit-ring-jumplink";
-        jump.textContent = "打开完整内容发现页 ›";
-        jump.addEventListener("click", () => window.OrbitRoute?.("discovery"));
-        frame.appendChild(jump);
-      }
       panel.appendChild(frame);
       track.appendChild(panel);
       panels.push({ el: panel, key, label });

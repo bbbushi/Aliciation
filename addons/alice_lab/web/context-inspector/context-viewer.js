@@ -1,4 +1,130 @@
-/* Shared read-only context window. Content is always rendered as plain text. */
+"use strict";
+/* Readable labels shared by the call overview and the full input viewer. */
+(() => {
+  const label = (dict, key, fallback) => Object.hasOwn(dict, key) ? dict[key] : fallback;
+  const purposes = {
+    main: "主对话", main_stream: "主对话 · 流式", main_fallback: "主对话 · 回退",
+    recap_generate: "生成历史前情", recap_review: "核对历史前情", rewrite_review: "检查改写结果",
+    recap_reply_review: "检查前情回复", annotation_review: "复读回复注释", autonomous_explore: "后台探索"
+  };
+  const attempts = { entered: "已开始调用", ok: "收到响应", error: "调用失败",
+    cancelled: "已取消", stream_interrupted: "流式响应中断" };
+  const roles = { system: "系统消息", developer: "应用提示", user: "用户角色消息", assistant: "Alice 消息", tool: "工具回执" };
+  const tools = {
+    reply_detail: "读取回复注释", recall: "查本机记忆", remember: "保存记忆", discovery_search: "联网搜索",
+    memory_search: "搜索记忆目录", memory_load: "读取记忆", history_search: "搜索旧对话", history_load: "读取旧对话",
+    context_keep: "保留跨轮记忆", context_release: "移出跨轮记忆", persona_load: "读取人格场景材料",
+    dispatch_worker: "派出协作任务", worker_task_status: "查询协作进度", worker_task_read: "读取协作回复",
+    send_worker_message: "追问协作任务", cancel_worker_task: "停止协作任务", recall_sources: "查阅既有见闻与观点",
+    observe_interest: "记录兴趣线索", reuse_observation: "复用已有见闻", learn_from_sources: "保存见闻",
+    reflect_on_sources: "记录或修订观点", condense_observation: "浓缩见闻",
+    thought_search: "搜索疑问与思辨", thought_load: "读取疑问或思辨", thought_record: "收纳疑问",
+    thought_update: "更新疑问进展", thought_resolve: "提交阶段结论",
+    contact_propose: "准备交流邀请", contact_availability: "记录用户是否方便",
+    contact_reply: "处理用户对邀请的回应", contact_plan: "安排主动交流",
+    activity_browse: "浏览探索资料", activity_plan: "确认探索选题", activity_finish: "提交探索结果"
+  };
+  const tool = (name, fallback = "其他工具") => label(tools, name, fallback);
+  const blocks = {
+    "prefix:constitution:1": "身份与存在事实", "prefix:constitution:2": "工具使用约束",
+    "prefix:constitution:3": "互动与表达", "prefix:constitution:4": "记忆使用约定", "prefix:constitution:5": "权限说明",
+    "prefix:minimal_constitution": "基础宪法", "prefix:capability_current": "本轮运行状态",
+    "prefix:conversation_mode": "本轮对话模式",
+    "prefix:source_dependency": "来源材料的使用范围",
+    "constitution+persona+memory-area": "宪法、人格与记忆（旧版合并记录）",
+    persona: "本轮注入的人格材料", persona_registry: "人格场景目录", expression_anchor: "表达习惯提醒",
+    "memory-area": "已载入记忆与目录", ordinary_memory_catalogue: "本机记忆目录",
+    thought_state_and_index: "思想运行状态与目录", user_introduction: "用户自述",
+    source_packets: "本轮共享的来源材料", source_continuation: "随旧对话恢复的来源目录",
+    scoped_stances: "本轮可用的见闻与观点", current_compact_state_status: "压缩对话的接续说明",
+    compact_state: "较早对话的压缩摘要", current_request_recap_status: "历史前情的装配说明",
+    current_request_recap: "历史前情摘要", capability_registry: "可用能力目录",
+    explicit_capability_request: "用户指定的能力请求", request_capability: "本轮能力说明",
+    closing_rule: "本轮交付提示", current_user: "用户本轮消息",
+    autonomous_material: "后台探索资料（旧版记录）", autonomous_prefix: "后台探索的宪法与人格",
+    autonomous_guidance: "本次探索的目标与规则", autonomous_state: "探索状态与候选材料",
+    autonomous_memory_policy: "本次探索的记忆读取说明", autonomous_contact_index: "主动交流状态",
+    autonomous_checkpoint: "上次探索的行动与回执"
+  };
+  const kinds = ["constitution", "persona", "stable", "index", "background", "history", "tool_result", "assistant", "user_new", "other"];
+  function block(kind, name) {
+    if (kind === "tool_result") return tool(name);
+    if (kind === "history") return label({ user: "用户历史消息", assistant: "Alice 历史回复" }, name, "历史消息");
+    if (name === "material") return kind === "index" ? "本机记忆目录" : "背景材料（旧版未细分）";
+    return label(blocks, name, name?.startsWith("prefix:constitution:") ? "宪法条目" : "其他装配材料");
+  }
+  function kind(value, name) {
+    if (name?.startsWith("prefix:constitution:") || name === "prefix:minimal_constitution") return "constitution";
+    if (["persona", "persona_registry", "expression_anchor"].includes(name)) return "persona";
+    if (name === "memory-area") return "index";
+    return kinds.includes(value) ? value : "other";
+  }
+  const reasons = {
+    none: "当轮未采集", historical_not_captured: "历史记录未采集正文", capture_disabled: "当轮正文采集已关闭",
+    rolling_window_evicted: "已移出最近 10 个请求的留存窗口", retention_expired: "已超过留存期",
+    body_budget_exceeded: "正文库容量不足", too_large: "超过单条采集上限", write_failed: "正文写入失败",
+    capture_index_unavailable: "正文留存索引不可用", not_retained: "正文未留存或已清理",
+    source_unavailable: "原资料已失效或无法核对", view_budget_exceeded: "超过本次查看容量",
+    snapshot_unreadable: "快照无法解析", hash_mismatch: "正文与记录摘要不一致",
+    body_unserializable: "正文格式未能记录", hash_unavailable: "无法确认正文标识",
+    binding_required: "缺少正文的所属请求", request_unknown: "请求已离开观测窗口",
+    hash_not_in_request: "正文不属于所选请求",
+    complete_window: "保留在近期对话窗口", message_limit: "超过近期消息条数", orphan_prefix: "找不到对应的用户消息",
+    token_budget: "超出历史对话预算", compact_boundary: "已由压缩摘要覆盖",
+    qualified_continuation: "来源仍可用于当前续问", source_not_current_followup: "当前话题未接续该来源",
+    source_dependency_limit: "超出本轮来源额度"
+  };
+  function selection(value) {
+    const match = /^(history|source_history):(\d+)$/.exec(value ?? "");
+    return match ? `${match[1] === "history" ? "历史对话" : "来源关联对话"} #${match[2]}` : "装配候选";
+  }
+  const parameters = {
+    model: "模型", temperature: "生成温度", top_p: "候选词累计概率", max_tokens: "输出上限",
+    stop: "停止词", seed: "随机种子", stream: "流式返回", stream_options: "流式选项",
+    include_usage: "返回用量", response_format: "回复格式", tool_choice: "工具选择方式",
+    extra_body: "供应商附加设置", presence_penalty: "新话题倾向", frequency_penalty: "频率惩罚",
+    thinking: "思考模式", reasoning_effort: "思考强度", type: "类型", function: "指定工具", name: "名称"
+  };
+  const parameterValues = { text: "普通文本", json_object: "JSON 对象", json_schema: "结构化输出",
+    none: "不调用", auto: "自动选择", required: "必须调用", enabled: "开启", disabled: "关闭",
+    low: "低", medium: "中", high: "高", max: "最高", function: "指定工具" };
+  const argumentNames = {
+    query: "查询词", ref: "资料引用", refs: "资料引用", id: "编号", turn_id: "对话轮次",
+    scene: "场景", scene_id: "场景编号", title: "标题", content: "内容", reason: "理由",
+    topic: "话题", task: "任务", message: "消息", name: "名称", limit: "数量上限",
+    section: "所读栏位", user_quote: "用户原话", source: "来源", platform: "平台", question: "疑问",
+    summary: "摘要", status: "状态", value: "取值"
+  };
+  const argument = (key, index) => label(argumentNames, key, `输入项 ${index + 1}`);
+  const parameterLabel = (key, index) => label(parameters, key, `其他设置 ${index + 1}`);
+  function parameterValue(value, key) {
+    if (Array.isArray(value)) return value.map(item => parameterValue(item, key)).join("、") || "空列表";
+    if (value !== null && typeof value === "object") {
+      return Object.entries(value).map(([name, item], i) =>
+        `${parameterLabel(name, i)}：${parameterValue(item, name === "name" && key === "function" ? "tool" : name)}`).join(" · ") || "空";
+    }
+    if (key === "tool") return tool(value);
+    if (typeof value === "boolean") return value ? "开启" : "关闭";
+    if (["tool_choice", "type", "reasoning_effort"].includes(key)) return label(parameterValues, value, "其他取值");
+    return value == null ? "未设置" : String(value) + (key === "max_tokens" ? " Token" : "");
+  }
+  function parameterLines(snapshot) {
+    const rows = Object.entries(snapshot?.covered || {}).map(([key, value], i) =>
+      `${parameterLabel(key, i)}：${parameterValue(value, key)}`);
+    if (snapshot?.uncovered?.length) rows.push(`${snapshot.uncovered.length} 项附加参数未留存取值`);
+    return rows;
+  }
+  window.ContextLabels = {
+    purpose: value => label(purposes, value, "其他模型调用"),
+    attempt: value => label(attempts, value, value ? "调用状态未识别" : "暂无调用尝试"),
+    role: value => label(roles, value, "未识别的消息角色"),
+    tool, block, kind, selection, parameterLines, argument,
+    reason: value => label(reasons, value, value ? "原因未识别" : "原因未记录")
+  };
+})();
+
+/* 上下文观测页的共用部分：回复格式摘要与本轮缓存注释窗。
+   完整输入的通读已并入观测页的稿面（inspector.js），不再有独立的通读窗。 */
 "use strict";
 (() => {
   let current = null;
@@ -8,14 +134,6 @@
     if (cls) n.className = cls;
     return n;
   };
-  const reason = value => ({historical_not_captured: "历史记录未采集", none: "当轮未采集",
-    capture_disabled: "当轮采集已关闭", rolling_window_evicted: "已移出最近10请求窗口",
-    retention_expired: "已超过7天留存期", not_retained: "正文未留存或已清理",
-    too_large: "超过单条采集上限", body_budget_exceeded: "正文库容量不足",
-    view_budget_exceeded: "超过本次查看容量", write_failed: "采集写入失败",
-    capture_index_unavailable: "留存索引不可用", snapshot_unreadable: "快照无法解析",
-    hash_mismatch: "正文与记录摘要不一致", source_unavailable: "原资料已失效或不可核对"})[value] || value || "未记录";
-  const pretty = value => typeof value === "string" ? value : JSON.stringify(value, null, 2);
 
   function replySectionsSummary(audit) {
     if (!audit) return "";
@@ -76,18 +194,15 @@
     if (stages[audit.delivery]) parts.push(stages[audit.delivery]);
     return parts.join(" · ");
   }
+
   function close() {
     if (!current) return;
     const old = current;
     current = null;
     old.controller?.abort();
     clearTimeout(old.expiryTimer);
-    if (old.dialog) {                       /* 弹窗态（缓存注释窗仍用）；内联态无 dialog，由页面区接管 */
-      if (old.dialog.open) old.dialog.close();
-      old.dialog.remove();
-    }
-    if (old.rows) old.rows.length = 0;
-    old.payload = null;
+    if (old.dialog.open) old.dialog.close();
+    old.dialog.remove();
     if (old.opener?.isConnected) old.opener.focus();
   }
 
@@ -107,7 +222,7 @@
     body.hidden = true;
     dialog.append(head, note, body);
     const controller = new AbortController();
-    const state = {dialog, rows: [], controller, opener: document.activeElement, kind: "reply_cache"};
+    const state = {dialog, controller, opener: document.activeElement};
     current = state;
     dialog.addEventListener("close", () => { if (current === state) close(); });
     document.body.append(dialog);
@@ -152,145 +267,10 @@
     }
   }
 
-  /* 05-21：完整上下文不再弹独立窗——内联挂载进观测页折叠区（options.container 必填）。
-     工具条/目录/正文渲染与原弹窗一致；scope 失配改为就地提示而非关闭。 */
-  function open(options) {
-    close();
-    const container = options.container;
-    if (!container) return;
-    const calls = options.calls || [];
-    if (!calls.length) {
-      container.replaceChildren(node("p", "本请求暂无模型调用。", "ci-hint"));
-      return;
-    }
-    const toolbar = node("div", null, "acv-toolbar");
-    const selectLabel = node("label", "模型调用 ");
-    const select = document.createElement("select");
-    for (const [index, call] of calls.entries()) {
-      const item = node("option", `${index + 1}. ${call.purpose || "调用"} · 工具轮 ${call.tool_round ?? 0}`);
-      item.value = call.call_id;
-      select.append(item);
-    }
-    select.value = calls.some(call => call.call_id === options.callId) ? options.callId : calls[calls.length - 1].call_id;
-    selectLabel.append(select);
-    const search = document.createElement("input");
-    search.type = "search";
-    search.placeholder = "搜索消息、工具定义或参数…";
-    search.setAttribute("aria-label", "搜索完整上下文");
-    const reload = node("button", "重新读取"), copy = node("button", "复制上下文");
-    const searchCount = node("span", "", "acv-search-count");
-    searchCount.setAttribute("role", "status");
-    reload.type = copy.type = "button";
-    toolbar.append(selectLabel, search, reload, copy, searchCount);
-    const note = node("p", "正在读取…", "acv-note");
-    note.setAttribute("role", "status");
-    const layout = node("div", null, "acv-layout");
-    const toc = node("nav", null, "acv-toc");
-    toc.setAttribute("aria-label", "上下文目录");
-    const body = node("div", null, "acv-body");
-    layout.append(toc, body);
-    const frame = node("div", null, "acv-inline");
-    frame.append(toolbar, note, layout);
-    container.replaceChildren(frame);
-    const state = {rows: [], controller: null, payload: null, revision: 0,
-                   requestId: options.requestId, scope: options.scope};
-    current = state;
-    function row(label, content, warning = false) {
-      const section = node("section", null, "acv-message" + (warning ? " acv-missing" : ""));
-      const heading = node("h3", label);
-      const pre = node("pre", content);
-      section.append(heading, pre);
-      const jump = node("button", label);
-      jump.type = "button";
-      jump.onclick = () => section.scrollIntoView({block: "start"});
-      toc.append(jump);
-      body.append(section);
-      state.rows.push({section, jump, text: (label + "\n" + content).toLocaleLowerCase()});
-    }
-    function render(data) {
-      body.replaceChildren(); toc.replaceChildren(); state.rows.length = 0;
-      const exact = data.complete && data.input;
-      const messages = exact ? data.input.messages : data.messages || [];
-      note.textContent = (exact ? "完整输入快照" : "部分留存 · " + reason(data.snapshot_reason))
-        + ` · ${messages.length} 条消息 · 请求 ${options.requestId} · 调用 ${select.value}`;
-      note.classList.toggle("acv-warning", !exact);
-      for (const [index, message] of messages.entries()) {
-        if (!message || typeof message !== "object") { row(`#${index} 未识别消息`, pretty(message), true); continue; }
-        const label = `#${index} ${message.role || "未知角色"}${message.name ? " · " + message.name : ""}`;
-        if (!exact && !message.retained) row(label, `【未留存正文：${reason(message.reason)}】`, true);
-        else row(label, (message.content == null ? "（无文本正文）" : pretty(message.content))
-          + (message.truncated ? "\n【正文已截断】" : ""), !!message.truncated);
-        if (exact) {
-          const envelope = Object.fromEntries(Object.entries(message).filter(([key]) => !["role", "content"].includes(key)));
-          if (Object.keys(envelope).length) row(`#${index} 消息附加字段 / 工具调用`, pretty(envelope));
-        } else if (message.tool_call_count) {
-          row(`#${index} 工具调用参数`, `旧记录仅保存调用数量：${message.tool_call_count}；参数未留存。`, true);
-        }
-      }
-      row("SDK 工具定义", exact ? pretty(data.input.tools || [])
-        : "【完整定义未留存】\n当时记录的工具名：" + pretty(data.call?.tools || []), !exact);
-      row("模型参数", pretty(exact ? data.input.parameters : data.call?.parameters || {}));
-      row("记录范围", data.notice + "\n未知参数仅列名称，未留存其值。" + (!exact ? "\n旧记录按已留存内容展示，缺失字段保持未知。" : ""));
-      search.value = ""; searchCount.textContent = ""; body.scrollTop = 0;
-      copy.disabled = false;
-    }
-    async function load() {
-      state.controller?.abort();
-      state.controller = new AbortController();
-      const controller = state.controller, revision = ++state.revision;
-      const timeout = setTimeout(() => controller.abort(), 20000);
-      body.replaceChildren(); toc.replaceChildren(); state.rows.length = 0; state.payload = null;
-      copy.disabled = true; copy.textContent = "复制上下文";
-      note.textContent = "正在读取这次调用的已留存输入…";
-      try {
-        const data = await window.ContextInspectorClient.get("call",
-          {request_id: options.requestId, call_id: select.value}, controller.signal);
-        if (current !== state || revision !== state.revision) return;
-        if (data.status === "reset" || options.scope && data.scope && data.scope !== options.scope) {
-          note.textContent = "会话已更换，请重新展开本节读取。";
-          note.classList.add("acv-warning");
-          return;
-        }
-        if (data.status !== "ok") {
-          throw new Error(data.status === "busy" ? "会话忙碌，请稍后重新读取。"
-            : data.status === "disabled" ? "观测插件已禁用。"
-            : data.error || "读取未完成，请确认服务已更新后重试。");
-        }
-        state.payload = data; render(data);
-      } catch (error) {
-        if (current === state && revision === state.revision) {
-          note.textContent = error.name === "AbortError" ? "读取超时，请重新读取。" : error.message;
-          note.classList.add("acv-warning");
-        }
-      } finally { clearTimeout(timeout); }
-    }
-    select.onchange = reload.onclick = load;
-    search.oninput = () => {
-      const q = search.value.trim().toLocaleLowerCase();
-      let count = 0;
-      for (const item of state.rows) {
-        const matches = !q || item.text.includes(q);
-        item.section.hidden = item.jump.hidden = !matches;
-        if (matches) count++;
-      }
-      search.title = q ? `匹配 ${count} 段` : "显示全部内容";
-      searchCount.textContent = q ? `匹配 ${count} 段` : "";
-    };
-    copy.onclick = async () => {
-      if (!state.payload) return;
-      const data = state.payload;
-      const text = data.complete ? pretty(data.input)
-        : "【上下文仅部分留存】\n" + pretty({request_id: data.request_id, call_id: data.call_id,
-          snapshot_reason: data.snapshot_reason, messages: data.messages, recorded_metadata: data.call});
-      try { await navigator.clipboard.writeText(text); if (current === state) copy.textContent = "已复制"; }
-      catch (_) { if (current === state) note.textContent = "复制未成功，可在正文中选择文本复制。"; }
-    };
-    load();
-  }
   window.addEventListener("pagehide", close);
   window.addEventListener("alice-observer-scope-changed", close);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && current?.kind === "reply_cache") close();
   });
-  window.AliceContextViewer = {open, close, openReplyCache, replySectionsSummary};
+  window.AliceContextViewer = {close, openReplyCache, replySectionsSummary};
 })();

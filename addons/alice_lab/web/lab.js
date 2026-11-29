@@ -18,16 +18,17 @@ const phaseLabels = {completed:"已完成", rolled_back:"已回滚", superseded:
   prepared:"已预备", db_committed:"已入库", file_replaced:"已换文件", unknown:"未知", unreadable:"不可读"};
 const purposeLabels = {main:"主对话", main_stream:"主对话·流式", main_fallback:"主对话·回退",
   extraction:"记忆提取", evolution:"人格演化", distill:"技能蒸馏", deliberate:"思考", judge:"评审",
-  review:"复读标注", summary:"摘要", vision:"读图", search:"联网", unspecified:"未标注"};
-const questionStatus = {open:"待处理", resolved:"已解决", closed:"已关闭"};
+  review:"复读标注", annotation_review:"复读回复注释", recap_generate:"生成历史前情", recap_review:"核对历史前情",
+  recap_reply_review:"检查前情回复", rewrite_review:"检查改写结果", autonomous_explore:"后台探索",
+  summary:"摘要", vision:"读图", search:"联网", unspecified:"未标注"};
+const questionStatus = {open:"待探索", exploring:"探索中", waiting_user:"等待用户信息", waiting_source:"等待资料",
+  waiting_permission:"等待权限", waiting_budget:"等待额度", paused:"已搁置", resolved:"已解决", closed:"已关闭"};
 const callStatusLabels = {ok:"成功", error:"失败", cancelled:"取消", stream_interrupted:"流中断"};
 const originLabels = {interest:"兴趣", exploration:"探索", review:"复读审核", user_request:"用户指定",
   problem:"问题", iteration:"迭代", extraction:"提取"};
 const C = ["#2f7a63", "#3d6f9c", "#b07a2f", "#8a5a9e", "#a8544c", "#6d7c46"];
 const modeColors = {interest:C[1], problem:C[2], iteration:C[3], contact:C[0], idle:C[5]};
 const layerColors = {active:C[0], warehouse:C[2], longterm:C[1]};
-const phaseColors = {completed:C[0], db_committed:C[0], file_replaced:C[2], prepared:C[2],
-  rolled_back:C[4], aborted:C[4], superseded:C[4], unknown:C[5], unreadable:C[4]};
 const statusColors = {open:C[2], resolved:C[0], closed:C[5], unknown:C[4]};
 const purposeColors = {main:C[1], main_stream:C[1], main_fallback:C[2], extraction:C[3], evolution:C[4],
   distill:C[5], deliberate:C[2], judge:C[0], review:C[3], summary:C[5], vision:C[4], search:C[0]};
@@ -42,7 +43,11 @@ function purposeColor(value) {
 let targetMode = null, epoch = null, topic = "schedule", armed = null, working = false;
 let contextFrame = null, connectionId = null, grantExpiry = null, page = "gate", loadedAt = null;
 let memoryBodyRevision = 0, memoryBodyTimer = null, memoryBodyRequest = null;
-const MEMORY_BODY_CHECK_MS = 3500;
+let personaRead = null;
+let detailRead = null;
+let thoughtWatch = null, thoughtManagement = false;
+let viewRevision = 0;
+const BODY_CHECK_MS = 3500;
 
 /* ---------- 基础工具 ---------- */
 function node(tag, text) {
@@ -84,10 +89,6 @@ const fmt = {
   },
   short: (id) => (id ? String(id).slice(0, 8) : "—"),
 };
-function opTime(id) {
-  const m = String(id || "").match(/(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})/);
-  return m ? `${m[2]}/${m[3]} ${m[4]}:${m[5]}` : "—";
-}
 
 function kpis(specs) {
   const row = el("div", "kpis");
@@ -445,7 +446,7 @@ const FIELD_ENUMS = {
   origin: {...originLabels, ...MEMORY_ORIGINS},
   body: BODY_STATES, body_state: BODY_STATES,
   storage: {committed:"已落库", pending:"待写入"},
-  usage_state: {ok:"已回执", unknown:"未知", missing:"缺失", unsupported:"不支持"},
+  usage_state: {ok:"已回执", reported:"已回执", partial_receipt:"部分回执", unknown:"未知", missing:"缺失", unsupported:"不支持"},
   status: {...questionStatus, ...callStatusLabels, ...EXPR_STATUS, entered:"已开始"},
   role: {user:"用户", assistant:"Alice", system:"系统", tool:"工具"},
   salience: {0:"否", 1:"是"}, pressure: {0:"否", 1:"是"},
@@ -752,7 +753,7 @@ function paintMemory(v, out) {
   const bodyAllowed = targetMode === "body" || targetMode === "isolated";
   layerCard.body.append(el("p", "card-sub auto-bottom", bodyAllowed
     ? "正文授权：含正文，可按 ID 读取。"
-    : "正文授权：仅元数据；标题与正文需在 Alice 单独勾选。"));
+    : "当前连接读取元数据。标题与正文可从 Alice 的「正文观察」入口查看。"));
 
   const heatCard = card("提及 × 取用", "最近 40 条可观察记忆。横轴是提及次数，纵轴是取用次数，带圈标出重要事项。");
   heatCard.body.append(items.length
@@ -812,111 +813,403 @@ function paintMemory(v, out) {
 }
 
 function paintQuestions(v, out) {
-  const items = v.items || [];
-  const open = items.filter((i) => i.status === "open").length;
+  const unresolved = (v.items || []).filter(item => !["resolved", "closed"].includes(item.status));
+  const closed = v.closed || (v.items || []).filter(item => ["resolved", "closed"].includes(item.status));
+  const stances = v.stances || [];
   const statuses = {}, origins = {};
-  for (const i of items) {
+  for (const i of unresolved) {
     statuses[i.status || "unknown"] = (statuses[i.status || "unknown"] || 0) + 1;
     origins[i.origin || "unknown"] = (origins[i.origin || "unknown"] || 0) + 1;
   }
-  const latest = items.reduce((max, i) => Math.max(max, i.updated_at || 0), 0);
+  const latest = unresolved.reduce((max, i) => Math.max(max, i.updated_at || 0), 0);
   const rank = (status) => status === "open" ? 2 : String(status || "").startsWith("waiting") ? 1 : 0;
-  const ordered = [...items].sort((a, b) =>
+  const ordered = unresolved.slice().sort((a, b) =>
     rank(b.status) - rank(a.status) || (b.updated_at || 0) - (a.updated_at || 0));
   out.append(kpis([
-    {label:"疑问总数", value: fmt.int(items.length), hint:"最多 40 条"},
-    {label:"待处理", value: fmt.int(open)},
-    {label:"来源种类", value: fmt.int(Object.keys(origins).length)},
-    {label:"最近更新", value: latest ? fmt.ago(latest) : "—"},
+    {label:"未解决的疑问", value: fmt.int(unresolved.length)},
+    {label:"已采纳的思辨", value: v.stances ? fmt.int(stances.length) : "—"},
+    {label:"最近更新疑问", value: latest ? fmt.ago(latest) : "—"},
   ]));
-
+  if (!canReadDetail("thought_detail")) {
+    out.append(el("p", "card-sub", "要看正文，从 Alice 的「思想与探索」点「在 Alice Lab 查看与管理记录」。"));
+  }
   const statusKeys = Object.keys(statuses).sort((a, b) => statuses[b] - statuses[a]);
   const originKeys = Object.keys(origins).sort((a, b) => origins[b] - origins[a]);
-  const statusCard = card("状态分布", "waiting* 表示在等外部条件，不是卡住。");
+  const statusCard = card("状态分布");
   statusCard.body.append(statusKeys.length
     ? donut(statusKeys.map((key) => ({label:statusLabel(key), value:statuses[key], color:statusColor(key)})),
-        {centerValue:fmt.int(items.length), centerLabel:"疑问"})
+        {centerValue:fmt.int(unresolved.length), centerLabel:"疑问"})
     : emptyNote("暂无疑问。"));
 
   const originCard = card("来源 × 状态", "行是来源，列是状态；格子越深，数量越多。");
   originCard.body.append(originKeys.length && statusKeys.length
     ? heatmap(originKeys.map((key) => originLabels[key] || key), statusKeys.map((key) => statusLabel(key)),
         originKeys.map((origin) => statusKeys.map((status) =>
-          items.filter((i) => (i.origin || "unknown") === origin && (i.status || "unknown") === status).length)))
+          unresolved.filter((i) => (i.origin || "unknown") === origin && (i.status || "unknown") === status).length)))
     : emptyNote("暂无来源记录。"));
 
-  const listCard = card("疑问清单", "待处理优先，其余按更新时间；默认显示 6 条。");
-  if (!items.length) listCard.body.append(emptyNote("当前会话没有疑问。"));
-  else {
-    const questionRow = (item) => {
-      const box = el("div", "tl-item");
-      box.style.borderBottom = "1px solid var(--rule-soft)";
-      const left = el("div", "tl-at", "#" + item.id);
-      const dotEl = el("div", "tl-node");
-      dotEl.style.background = item.status === "open" ? C[0] : C[5];
-      const body = el("div", "tl-body"), title = el("div", "tl-title");
-      const text = item.question || `疑问 #${item.id}`;
-      const label = el("span", "q", text);
-      label.title = text;
-      title.append(label);
-      title.append(pill(statusLabel(item.status), item.status === "open" ? "ok" : ""));
-      title.append(pill(originLabels[item.origin] || item.origin || "来源未知"));
-      if (item.kind && item.kind !== "question") title.append(pill(item.kind));
-      body.append(title);
-      const meta = [`更新 ${fmt.time(item.updated_at)}`];
-      if (item.next_step) meta.push("下一步：" + item.next_step);
-      body.append(el("div", "tl-sub", meta.join(" · ")));
-      if (topic === "questions" && targetMode === "isolated" && item.status === "open") {
-        const button = node("button", "探索此疑问");
-        button.className = "quiet explore";
-        button.style.marginTop = "6px";
-        button.onclick = () => perform(async () => {
-          await api("control", {id:item.id, version:item.version}, {command:"run"});
-        });
-        body.append(button);
-      }
-      box.append(left, dotEl, body);
-      return box;
-    };
-    const wrap = el("div", "rows");
-    for (const item of ordered.slice(0, 6)) wrap.append(questionRow(item));
-    listCard.body.append(wrap);
-    if (items.length > 8) {
-      const rest = el("div", "rows");
-      for (const item of ordered.slice(6)) rest.append(questionRow(item));
-      listCard.body.append(disclosure(`其余 ${items.length - 6} 条`, "按需要展开", rest, null, true));
-    }
-    if (targetMode !== "isolated") {
-      listCard.body.append(el("p", "note", "日常连接只读：推进疑问要在隔离实例里操作，这里只显示状态。"));
-    }
-    listCard.body.append(dataDetails("查看全部字段", ordered));
+  const questionsCard = card("未解决的疑问");
+  const stancesCard = card("已采纳的思辨");
+  const manage = canManageThoughts(v);
+  function questionActions(item, body) {
+    if (!manage) return;
+    const actions = el("div", "thought-actions");
+    const reference = {id:item.id, version:item.version};
+    const closed = ["closed", "resolved"].includes(item.status);
+    const paused = item.status === "paused";
+    if (!closed) actions.append(thoughtAction("探索此疑问（调用模型）", "run", reference, v.session_epoch));
+    if (closed || paused) actions.append(thoughtAction("重新打开", "question", {...reference, status:"open"}, v.session_epoch));
+    else actions.append(thoughtAction("搁置", "question", {...reference, status:"paused"}, v.session_epoch));
+    if (!closed) actions.append(thoughtAction("关闭疑问", "question", {...reference, status:"closed"}, v.session_epoch));
+    body.append(actions);
   }
-  out.append(gridOf([statusCard.box, originCard.box]));
-  mountCards(out, [{box: listCard.box, wide:true}]);
+  function questionEntry(item) {
+    const title = item.question || `疑问 #${item.id}`;
+    const meta = [statusLabel(item.status), item.value_waiting && "待重新评估",
+      originLabels[item.origin], fmt.time(item.updated_at)].filter(Boolean).join(" · ");
+    return observedEntry(title, meta, "thought_detail", {kind:"question", id:String(item.id), version:String(item.version)},
+      (result, body) => {
+        for (const [key, label] of [["reason", "收纳理由"], ["progress", "已有进展"],
+          ["next_step", "下一步"], ["wait_reason", "等待原因"]]) {
+          if (result[key]) body.append(el("div", "thought-field", label), el("p", "thought-value", result[key]));
+        }
+        if (result.wait_until) body.append(line("最早重新判断", fmt.time(result.wait_until)));
+        if (!body.childElementCount) body.append(emptyNote("这条疑问还没有记录进展。"));
+        const schedule = result.scheduling;
+        if (schedule && (schedule.schedule_reason || schedule.due_at || schedule.urgency || schedule.importance !== 1)) {
+          const assessment = el("div", "rows");
+          const mode = labelOf(modes, schedule.activity);
+          if (mode) assessment.append(line("探索类型", mode));
+          assessment.append(line("重要性 / 紧迫度", `${schedule.importance} / ${schedule.urgency}（各 0–3）`));
+          if (schedule.due_at) assessment.append(line("期限", fmt.time(schedule.due_at)));
+          if (result.remaining_windows != null) assessment.append(line("同一批依据剩余探索次数", fmt.int(result.remaining_windows)));
+          thoughtText(assessment, "调度理由", schedule.schedule_reason);
+          body.append(disclosure("调度判断", "", assessment, null, true));
+        }
+        questionActions(item, body);
+      }, true);
+  }
+  function display(card, records, entry, empty) {
+    if (!records.length) card.body.append(emptyNote(empty));
+    for (const item of records.slice(0, 6)) card.body.append(entry(item));
+    if (records.length > 6) {
+      const rest = el("div", "rows");
+      for (const item of records.slice(6)) rest.append(entry(item));
+      card.body.append(disclosure("查看更多", `${records.length - 6} 条`, rest, null, true));
+    }
+  }
+  display(questionsCard, ordered, questionEntry, "暂时没有未解决的疑问。");
+  display(stancesCard, stances, item => {
+    if (typeof item.content !== "string") {
+      return observedEntry(item.title || `思辨 #${item.id}`, fmt.time(item.created_at),
+        "thought_detail", {kind:"stance", id:String(item.id)}, renderStanceContent, true);
+    }
+    const article = el("article", "thought-stance");
+    article.append(node("h4", item.title || `思辨 #${item.id}`), el("p", "card-sub", fmt.time(item.created_at)));
+    renderStanceContent(item, article);
+    return article;
+  }, v.stances ? "暂无已采纳的思辨。" : "当前 Alice 版本尚未提供思辨记录。");
+  out.append(questionsCard.box, stancesCard.box);
+  {
+    const list = el("div", "rows");
+    if (!closed.length) list.append(emptyNote("暂无已解决或关闭的疑问。"));
+    for (const item of closed) list.append(questionEntry(item));
+    out.append(disclosure("已解决与关闭的疑问", `${closed.length} 条`, list));
+  }
+  if (unresolved.length) out.append(disclosure("疑问统计", "", gridOf([statusCard.box, originCard.box])));
+}
+
+const thoughtStates = {...questionStatus, active:"意图保留中", queued:"已排队", running:"运行中",
+  completed:"已结束", failed:"未完成", unknown:"结果未知", cancelled:"已取消", stale:"来源或会话已变化",
+  pending_next_chat:"等待下次聊天", needs_review:"等待 Alice 重新判断", incorporating:"回应采用中",
+  incorporated:"已作为回应材料采用", delivered:"已写入站内聊天", expired:"已到期", migrated:"已迁移为邀请意图",
+  prepared:"已准备，待投递", awaiting_reply:"等待回应", accepted:"已接受", expanded:"已展开",
+  deferred:"已延期", declined:"已拒绝", withdrawn:"已撤销", paused:"已暂停"};
+const thoughtReasons = {...reasons, user_paused:"由用户暂停", user_cancelled:"由用户取消", sleeping:"睡眠待机",
+  contact_evaluated:"已完成交流判断", model_finished:"模型已结束，未提交结束回执",
+  activity_finished:"已提交结束回执", model_call_budget:"达到本窗口模型额度",
+  run_time_budget:"达到本窗口时长上限", foreground_priority:"先处理前台对话",
+  settings_changed:"设置已改变", source_changed:"话题材料已变化", user_unavailable:"用户暂时不方便",
+  reply_not_delivered:"未确认话题展开回复", expansion_binding_changed:"话题展开的依据已变化"};
+const contactBlockers = {waiting_user_availability:"等待用户恢复方便", topic_waiting_user:"等待该话题的相关回应或约定",
+  master_disabled:"总开关关闭", not_awake:"当前待机", contact_permission_disabled:"未开放主动邀请",
+  resting:"发呆休息中", awaiting_reply:"已有邀请等待回应", source_changed:"内容或来源已变化",
+  outside_contact_window:"联系时段外", motive_disabled:"此类邀请未开放", retry_not_due:"尚未到再邀时间",
+  contact_capacity:"达到联系次数或冷却限制", contact_delivery_mode:"未选择站内主动消息", mode_disabled:"主动交流模式暂停"};
+const decisionLabels = {invite:"现在邀请", later:"留待以后", none:"无需联系", unknown:"未完成判断",
+  continue:"继续", wait:"等待", rest:"休息", done:"结束", explore:"展开探索", defer:"暂缓"};
+const contactOutcomes = {no_contact:"本窗口未发起联系", intent_recorded:"意图保留，待重新判断",
+  invitation_prepared:"简短邀请已准备", delivery_blocked:"当前无法投递，意图保留", not_evaluated:"未收到交流决定"};
+function labelOf(labels, key, other = "") {
+  return Object.hasOwn(labels, key) ? labels[key] : other;
+}
+
+function canManageThoughts(data) {
+  return Boolean(data.session_epoch && (thoughtManagement || targetMode === "isolated"));
+}
+
+function thoughtAction(label, command, params, sessionEpoch) {
+  const button = el("button", "quiet", label);
+  button.type = "button";
+  const identity = connectionId;
+  button.onclick = () => perform(async () => {
+    if (!identity || identity !== connectionId || document.hidden) return;
+    try {
+      await api("thought_action", {...params, session_epoch:sessionEpoch}, {command, connection_id:identity});
+    } catch (error) {
+      if (identity === connectionId && ["invalid_grant", "connection_changed"].includes(error.code)) {
+        connect(null, "Lab 连接已失效，请从 Alice 重新打开。");
+      }
+      throw error;
+    }
+    if (identity === connectionId) {
+      try { await show("questions"); }
+      catch { throw new Error("操作已记录，状态尚未刷新。请同步后核对。"); }
+    }
+  });
+  return button;
+}
+
+function thoughtText(body, label, text) {
+  if (text) body.append(el("div", "thought-field", label), el("p", "thought-value", text));
+}
+
+function paintThoughtHistory(data, out, questions) {
+  const manage = canManageThoughts(questions);
+  function renderRun(result, body, item) {
+    body.append(line("模型调用 / 执行步骤", `${fmt.int(result.model_calls)} 次 / ${fmt.int(result.steps)} 步`));
+    thoughtText(body, "结束状态", labelOf(thoughtReasons, result.reason));
+    const plan = result.activity_plan;
+    if (plan?.detail_state === "unavailable") body.append(emptyNote("选题依据已失效。"));
+    if (plan?.detail_state === "loaded") {
+      for (const [label, value] of [
+        ["决定", labelOf(decisionLabels, plan.choice)], ["思考对象", plan.object],
+        ["为什么值得做", plan.value], ["为什么选在现在", plan.why_now],
+        ["停止条件", plan.stop_condition], ["下一步", plan.next_action],
+        ["本轮变化", plan.result?.change], ["继续判断", plan.result?.reason],
+      ]) thoughtText(body, label, value);
+      if (plan.result) body.append(line("是否达成目标", plan.result.goal_met ? "已达成" : "未达成"),
+        line("继续价值", plan.result.worth_continuing ? "值得继续" : "本轮判断无需继续"));
+    }
+    const finish = result.finish || {};
+    thoughtText(body, "结束决定", labelOf(decisionLabels, finish.decision));
+    thoughtText(body, "进展回执", finish.summary);
+    thoughtText(body, "结束理由", finish.reason);
+    const communication = result.communication || {};
+    thoughtText(body, "联系决定", labelOf(decisionLabels, communication.decision));
+    thoughtText(body, "联系结果", labelOf(contactOutcomes, communication.outcome));
+    thoughtText(body, "联系理由", communication.reason);
+    showBlockers(body, communication.blockers);
+    if (manage && result.run_status === "paused") {
+      body.append(thoughtAction("继续探索（调用模型）", "resume", {run_id:item.id}, questions.session_epoch));
+    }
+  }
+
+  function showBlockers(body, items) {
+    thoughtText(body, "等待条件", (items || []).map(key => labelOf(contactBlockers, key, "其他宿主条件")).join("、"));
+  }
+  function renderContact(kind, result, body, item) {
+    const state = result.state;
+    body.append(line("当前状态", labelOf(thoughtStates, state, "状态未记录")));
+    thoughtText(body, "话题", result.topic);
+    thoughtText(body, kind === "invitation" ? "邀请原文" : "交流内容", result.invitation_text || result.message);
+    thoughtText(body, "联系理由", result.reason);
+    thoughtText(body, "延期或撤销原因", labelOf(thoughtReasons, result.deferred_reason));
+    showBlockers(body, result.blockers);
+    for (const [key, label] of [["prepared_at", "准备时间"], ["delivered_at", "送达时间"],
+      ["expires_at", "到期时间"], ["next_eligible_at", "下次可判断时间"]]) {
+      if (result[key]) body.append(line(label, fmt.time(result[key])));
+    }
+    if (!manage) return;
+    const ref = {id:item.id, version:item.version}, actions = el("div", "thought-actions");
+    const add = (label, command, params = ref) => actions.append(thoughtAction(label, command, params, questions.session_epoch));
+    if (kind === "invitation" && state === "awaiting_reply") {
+      add("稍后再聊", "contact_reply", {...ref, decision:"defer"});
+      add("不聊这个", "contact_reply", {...ref, decision:"decline"});
+    }
+    if (kind === "intent" && state === "active") add("结束该意图", "intent_cancel");
+    if (kind === "contact" && ["pending_next_chat", "queued", "needs_review", "incorporating"].includes(state)) {
+      add("撤销待发", "contact_cancel");
+    }
+    if (actions.hasChildNodes()) body.append(actions);
+  }
+
+  function entry(kind, item, title) {
+    const params = {kind, id:String(item.id)};
+    if (item.version != null) params.version = String(item.version);
+    const meta = [labelOf(thoughtStates, item.status || item.state, "状态未记录"), fmt.time(item.updated_at)]
+      .join(" · ");
+    return observedEntry(title, meta, "thought_detail", params,
+      (result, body) => kind === "run" ? renderRun(result, body, item) : renderContact(kind, result, body, item));
+  }
+  function section(title, list, render, empty) {
+    const content = el("div", "rows");
+    if (!list.length) content.append(emptyNote(empty));
+    content.append(...list.slice(0, 6).map(render));
+    if (list.length > 6) {
+      const more = el("div", "rows");
+      more.append(...list.slice(6).map((item, index) => render(item, index + 6)));
+      content.append(disclosure("查看更多", `另有 ${list.length - 6} 条`, more, null, true));
+    }
+    return disclosure(title, `${list.length} 条`, content);
+  }
+  out.append(section("最近探索", data.runs || [], item => entry("run", item, labelOf(modes, item.activity, "探索")),
+    "暂无探索记录。"));
+
+  const invites = el("div", "rows");
+  for (const wait of data.waits || []) invites.append(line("等待你方便时再联系", wait.resume_at
+    ? `${fmt.time(wait.resume_at)} 后重新判断`
+    : "收到相关回应后重新判断"));
+  invites.append(section("邀请记录", data.invitations || [], (item, index) => entry("invitation", item, `邀请 · ${index + 1}`),
+    "暂无邀请。"));
+  invites.append(section("联系意图", data.intents || [], (item, index) => entry("intent", item, `联系意图 · ${index + 1}`),
+    "暂无联系意图。"));
+  out.append(disclosure("邀请与联系", `${(data.invitations || []).length} 次邀请 · ${(data.intents || []).length} 项意图`, invites));
+  out.append(section("旧版主动交流记录", data.contacts || [], (item, index) => entry("contact", item, `旧版联系 · ${index + 1}`),
+    "暂无旧版记录。"));
+}
+
+function renderStanceContent(item, parent) {
+  parent.append(node("pre", item.content + (item.truncated ? "\n…（只展示开头）" : "")));
+}
+
+function clearThoughtWatch() {
+  if (!thoughtWatch) return;
+  clearTimeout(thoughtWatch.timer);
+  thoughtWatch.controller?.abort();
+  thoughtWatch = null;
+}
+
+function watchThoughts(value, output, identity) {
+  const watch = {signature:JSON.stringify(value), timer:null, controller:null};
+  thoughtWatch = watch;
+  const current = () => thoughtWatch === watch && connectionId === identity
+    && page === "dashboard" && topic === "questions" && !document.hidden;
+  async function check() {
+    if (!current()) return;
+    const controller = new AbortController();
+    watch.controller = controller;
+    const timeout = setTimeout(() => controller.abort(), BODY_CHECK_MS);
+    try {
+      const {result} = await api("observe", {}, {topic:"questions", connection_id:identity}, controller.signal);
+      if (!current()) return;
+      if (result.status !== "ok") throw new Error("无法核对思想记录。");
+      const signature = JSON.stringify(result);
+      if (signature !== watch.signature) {
+        watch.signature = signature;
+        if (output.contains(detailRead?.box)) clearObservedDetail();
+        output.replaceChildren();
+        paintQuestions(result, output);
+      }
+    } catch (err) {
+      if (!current()) return;
+      if (["invalid_grant", "connection_changed"].includes(err.code)) {
+        connect(null, "观察连接已失效，请从 Alice 重新打开。");
+      } else {
+        watch.signature = "";
+        if (output.contains(detailRead?.box)) clearObservedDetail();
+        output.replaceChildren(emptyNote("正在重新核对思想记录。"));
+      }
+    } finally {
+      clearTimeout(timeout);
+      if (current()) watch.timer = setTimeout(check, BODY_CHECK_MS);
+    }
+  }
+  watch.timer = setTimeout(check, BODY_CHECK_MS);
+}
+
+function receiptTokens(receipt) {
+  const token = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const prompt = token(receipt.usage?.prompt), completion = token(receipt.usage?.completion);
+  const total = prompt == null && completion == null ? null : (prompt ?? 0) + (completion ?? 0);
+  return {prompt, completion, total, complete: prompt != null && completion != null && receipt.usage_state !== "partial_receipt"};
+}
+
+function tokenCount(value, complete = true) {
+  return value == null ? "未知" : (complete ? "" : "已知 ") + fmt.int(value);
+}
+
+function summarizeTokens(items) {
+  const totals = {prompt:null, completion:null, total:null, complete:0};
+  for (const item of items) {
+    const used = receiptTokens(item);
+    for (const key of ["prompt", "completion", "total"]) {
+      if (used[key] != null) totals[key] = (totals[key] ?? 0) + used[key];
+    }
+    if (used.complete) totals.complete++;
+  }
+  return totals;
+}
+
+function usageTrend(items, totals) {
+  const trend = card("Token 用量趋势", "每柱对应一次尝试，左旧右新。点柱查看数值。");
+  if (!items.length) {
+    trend.body.append(emptyNote("还没有调用回执。"));
+    return trend.box;
+  }
+  const receipts = items.map(receiptTokens);
+  const scale = Math.max(1, ...receipts.map(used => used.total ?? 0));
+  const plot = el("div", "cols usage-cols");
+  const inspected = el("p", "mini-hint");
+  inspected.setAttribute("role", "status");
+  inspected.hidden = true;
+  for (const [index, used] of receipts.entries()) {
+    const item = items[index];
+    const button = el("button", "usage-column");
+    button.type = "button";
+    if (used.total != null && !used.complete) button.classList.add("usage-partial");
+    const description = used.total == null ? "用量未知"
+      : `${tokenCount(used.total, used.complete)} Token · 输入 ${tokenCount(used.prompt)} · 输出 ${tokenCount(used.completion)}`;
+    button.title = `${fmt.clock(item.ts)} · ${purposeLabel(item.purpose)} · ${description}`;
+    button.setAttribute("aria-label", `第 ${index + 1} 次 · ${button.title}`);
+    for (const [key, className] of [["prompt", "usage-input"], ["completion", "usage-output"]]) {
+      if (!used[key]) continue;
+      const segment = el("span", className);
+      segment.style.height = `${100 * used[key] / scale}%`;
+      button.append(segment);
+    }
+    if (!used.total) button.append(el("span", used.total == null ? "usage-unknown" : "usage-zero"));
+    button.onclick = () => {
+      inspected.textContent = button.title;
+      inspected.hidden = false;
+    };
+    plot.append(button);
+  }
+  const axis = el("div", "axis");
+  axis.append(node("span", fmt.clock(items[0].ts)), node("span", fmt.clock(items.at(-1).ts)));
+  const legend = el("div", "legend");
+  const marks = [
+    ["usage-input", `输入 ${tokenCount(totals.prompt)}`],
+    ["usage-output", `输出 ${tokenCount(totals.completion)}`]
+  ];
+  if (receipts.some(used => used.total == null)) marks.push(["usage-unknown", "用量未知"]);
+  if (receipts.some(used => used.total != null && !used.complete)) marks.push(["usage-partial", "部分回执"]);
+  for (const [cls, text] of marks) {
+    const item = node("span");
+    item.append(el("span", `dot ${cls}`), node("span", text));
+    legend.append(item);
+  }
+  trend.body.append(plot, axis, legend, inspected);
+  return trend.box;
 }
 
 function paintCalls(v, out) {
-  const items = (v.items || []).slice().reverse();
+  const latest = v.items || [];
+  const items = latest.slice().reverse();
   const failed = items.filter((i) => i.status && i.status !== "ok").length;
-  const tokens = items.reduce((acc, i) => {
-    const u = i.usage;
-    if (u && typeof u === "object") {
-      acc.prompt += u.prompt || 0;
-      acc.completion += u.completion || 0;
-      acc.known += 1;
-    }
-    return acc;
-  }, {prompt:0, completion:0, known:0});
+  const totals = summarizeTokens(items);
+  const coverage = `完整回执 ${totals.complete}/${items.length} 次`;
   const durations = items.map((i) => i.duration_ms).filter((n) => typeof n === "number").sort((a, b) => a - b);
   const median = durations.length ? durations[Math.floor(durations.length / 2)] : null;
 
   out.append(kpis([
-    {label:"调用次数", value: fmt.int(items.length), hint:`扫描上限 ${v.scan_limit ?? "—"}`},
+    {label:"调用尝试", value: fmt.int(items.length), hint:"含重试与回退"},
     {label:"未成功", value: fmt.int(failed), hint:"失败或取消"},
-    {label:"输入 tokens", value: fmt.tok(tokens.prompt), hint:`${tokens.known} 次有回执`},
-    {label:"输出 tokens", value: fmt.tok(tokens.completion)},
+    {label:"最近总消耗 · Token", value: tokenCount(totals.total, totals.complete === items.length), hint: coverage},
     {label:"中位耗时", value: fmt.dur(median)},
   ]));
+
+  out.append(usageTrend(items, totals));
 
   const peak = Math.max(...items.map((i) => i.duration_ms || 0), 1);
   const useLog = peak > Math.max(median || 1, 1) * 5 && peak > 20000;
@@ -933,7 +1226,7 @@ function paintCalls(v, out) {
       const bar = el("div", "col-bar");
       bar.style.height = Math.max(2, heightOf(item.duration_ms || 0) * 100) + "%";
       bar.style.background = item.status && item.status !== "ok" ? C[4] : item.attempt > 1 ? C[2] : C[1];
-      bar.title = `${fmt.clock(item.ts)} · ${purposeLabels[item.purpose] || item.purpose} · ${fmt.dur(item.duration_ms)}${item.status && item.status !== "ok" ? " · " + item.status : ""}`;
+      bar.title = `${fmt.clock(item.ts)} · ${purposeLabel(item.purpose)} · ${fmt.dur(item.duration_ms)}${item.status && item.status !== "ok" ? " · " + (callStatusLabels[item.status] || "状态未知") : ""}`;
       cols.append(bar);
     }
     if (median) {
@@ -961,15 +1254,20 @@ function paintCalls(v, out) {
     trendCard.body.append(dist);
   }
 
-  const purposeMap = {};
-  for (const i of items) {
-    const key = i.purpose || "unspecified";
-    const slot = purposeMap[key] || (purposeMap[key] = {count:0, tokens:0, ms:0});
-    slot.count += 1;
-    slot.ms += i.duration_ms || 0;
-    const u = i.usage;
-    if (u && typeof u === "object") slot.tokens += (u.prompt || 0) + (u.completion || 0);
+  function byUsageGroup(keyFor) {
+    const groups = new Map();
+    for (const item of items) {
+      const key = keyFor(item);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(item);
+    }
+    return [...groups].sort((a, b) => b[1].length - a[1].length).map(([key, group]) => {
+      const used = summarizeTokens(group);
+      const usage = used.total == null ? "用量未知" : tokenCount(used.total, used.complete === group.length) + " Token";
+      return {key, count:group.length, usage};
+    });
   }
+  const purposes = byUsageGroup(i => i.purpose || "unspecified");
   const purposeCard = card("用途分布", "一格代表一次调用；颜色是用途，悬停看时间与耗时。");
   purposeCard.body.append(items.length
     ? unitGrid(items.map((i) => ({
@@ -979,140 +1277,436 @@ function paintCalls(v, out) {
     : emptyNote("暂无调用。"));
   if (items.length) {
     const used = el("div", "legend");
-    for (const [key, slot] of Object.entries(purposeMap).sort((a, b) => b[1].count - a[1].count)) {
+    for (const {key, count, usage} of purposes) {
       const item = el("span"), dot = el("span", "dot");
       dot.style.background = purposeColor(key);
-      item.append(dot, node("span", `${purposeLabel(key)} ${slot.count} · ${fmt.tok(slot.tokens)}`));
+      item.append(dot, node("span", `${purposeLabel(key)} ${count} 次 · ${usage}`));
       used.append(item);
     }
     purposeCard.body.append(used);
   }
 
-  const modelMap = {};
-  for (const i of items) {
-    const key = i.model || "未知";
-    const slot = modelMap[key] || (modelMap[key] = {count:0, tokens:0, ms:0});
-    slot.count += 1;
-    slot.ms += i.duration_ms || 0;
-    const u = i.usage;
-    if (u && typeof u === "object") slot.tokens += (u.prompt || 0) + (u.completion || 0);
-  }
+  const models = byUsageGroup(i => i.model || "未知");
   const modelCard = card("模型分布", "回执里报告的模型；点越靠右，调用越多。");
-  modelCard.body.append(Object.keys(modelMap).length
-    ? lollipop(Object.entries(modelMap).sort((a, b) => b[1].count - a[1].count).map(([key, slot]) => ({
-        label:key, value:slot.count, color:C[1],
-        note:`${slot.count} 次 · ${fmt.tok(slot.tokens)} tok`})))
+  modelCard.body.append(models.length
+    ? lollipop(models.map(({key, count, usage}) => ({
+        label:key, value:count, color:C[1], note:`${count} 次 · ${usage}`})))
     : emptyNote("暂无模型回执。"));
 
   out.append(trendCard.box);
   mountCards(out, [{box: purposeCard.box}, {box: modelCard.box}]);
-  if (items.length) {
-    const detail = el("div");
-    detail.append(table(
-      ["时间", "用途", "模型", "状态", "耗时", "入", "出"],
-      items.slice().reverse().map((i) => {
-        const u = i.usage && typeof i.usage === "object" ? i.usage : {};
-        return [fmt.time(i.ts), purposeLabel(i.purpose), i.model || "—",
-          callStatusLabels[i.status] || i.status || "—", fmt.dur(i.duration_ms),
-          fmt.tok(u.prompt), fmt.tok(u.completion)];
-      })), dataDetails("查看全部字段", items.slice().reverse()));
-    if (v.notice) detail.append(el("p", "note", v.notice));
-    out.append(disclosure("调用明细",
-      `${items.length} 次 · 中位 ${fmt.dur(median)}${failed ? ` · ${failed} 次未成功` : ""}`,
-      detail, `按时间倒序；usage 回执 ${tokens.known}/${items.length}${v.pending_dropped ? `，丢弃 ${v.pending_dropped} 条` : ""}，缺失按未知计。`));
+  if (latest.length) {
+    const content = el("div", "call-receipts");
+    content.append(table(
+      ["时间", "用途", "模型", "状态", "耗时", "总 Token", "输入", "输出"],
+      latest.map((receipt) => {
+        const used = receiptTokens(receipt);
+        return [fmt.time(receipt.ts), purposeLabel(receipt.purpose), receipt.model || "未知",
+          callStatusLabels[receipt.status] || "未知", fmt.dur(receipt.duration_ms),
+          tokenCount(used.total, used.complete), tokenCount(used.prompt), tokenCount(used.completion)];
+      }), {cards:true}));
+    if (v.pending_dropped) content.append(el("p", "note", `有 ${v.pending_dropped} 条旧回执未能保留。`));
+    content.append(dataDetails("查看全部字段", latest));
+    out.append(disclosure("调用明细", `${latest.length} 次尝试`, content, "按时间倒序。每行对应一次尝试。"));
   }
 }
 
-function paintPersona(v, out) {
-  const items = v.items || [];
-  const terminal = items.filter((i) => ["completed", "rolled_back", "superseded", "aborted"].includes(i.phase)).length;
-  const broken = items.filter((i) => ["unreadable", "unknown"].includes(i.phase)).length;
-  const matched = items.filter((i) => i.epoch_matches).length;
-  out.append(kpis([
-    {label:"操作记录", value: fmt.int(items.length), hint:"最近 20 条"},
-    {label:"已到终态", value: fmt.int(terminal)},
-    {label:"异常", value: fmt.int(broken), hint:"不可读或未知阶段"},
-    {label:"当前会话内", value: fmt.int(matched), hint:"epoch 匹配"},
-  ]));
-
-  const phaseMap = {};
-  for (const i of items) phaseMap[i.phase || "unknown"] = (phaseMap[i.phase || "unknown"] || 0) + 1;
-  const phaseCard = card("导入序列", "一个色块一次导入，左旧右新；颜色是阶段，计数在下方图例。");
-  if (!items.length) phaseCard.body.append(emptyNote("没有人格导入记录。"));
-  else {
-    const chrono = items.slice().reverse();
-    phaseCard.body.append(ribbon(chrono.map((item) => ({
-      color:phaseColors[item.phase] || C[5],
-      title:`${item.op_id} · ${phaseLabels[item.phase] || item.phase}`,
-    })), {label:"导入操作序列"}));
-    const counts = el("div", "legend");
-    for (const [key, n] of Object.entries(phaseMap).sort((a, b) => b[1] - a[1])) {
-      const item = el("span"), dot = el("span", "dot");
-      dot.style.background = phaseColors[key] || C[5];
-      item.append(dot, node("span", `${phaseLabels[key] || key} ${n}`));
-      counts.append(item);
+function personaFields(items) {
+  const fields = new Map();
+  for (const item of items) {
+    const title = item.title?.trim() || "无标题内容";
+    if (!fields.has(title)) fields.set(title, node("div"));
+    const entry = el("div", "persona-item");
+    if (item.reason) entry.append(el("p", "card-sub", item.reason));
+    entry.append(el("p", "persona-text", item.text));
+    fields.get(title).append(entry);
+  }
+  const list = el("div", "persona-fields");
+  const compareCounts = fields.size > 1;
+  for (const [title, content] of fields) {
+    const count = content.childElementCount;
+    const field = disclosure(title, compareCounts ? `${fmt.int(count)} 条` : "", content, null, true);
+    field.classList.add("persona-field");
+    if (compareCounts) {
+      const track = el("span", "persona-field-track");
+      track.setAttribute("aria-hidden", "true");
+      track.title = `本列表 ${fmt.int(items.length)} 条中的 ${fmt.int(count)} 条`;
+      const bar = el("span", "persona-field-bar");
+      bar.style.width = `${count / items.length * 100}%`;
+      track.append(bar);
+      field.querySelector(".more-meta").prepend(track);
     }
-    phaseCard.body.append(counts);
-    const inserted = items.reduce((a, i) => a + (i.inserted_count || 0), 0);
-    const unfinished = items.filter((i) => !["completed", "rolled_back", "superseded", "aborted"].includes(i.phase)).length;
-    phaseCard.body.append(line("插入合计", `${fmt.int(inserted)} 条`));
-    phaseCard.body.append(line("未到终态", `${fmt.int(unfinished)} 条`));
-    phaseCard.body.append(line("最近一次", opTime(items[0] && items[0].op_id)));
+    list.append(field);
   }
+  return list;
+}
 
-  const resetCard = card("重置与迁移", "只读操作元数据，不触发恢复。");
-  const reset = v.reset;
-  if (!reset) resetCard.body.append(emptyNote("没有复位记录。"));
-  else {
-    resetCard.body.append(line("阶段", phaseLabels[reset.phase] || reset.phase || "—"));
-    resetCard.body.append(line("旧 epoch", reset.old_epoch ? fmt.short(reset.old_epoch) : "—"));
-    resetCard.body.append(line("新 epoch", reset.new_epoch ? fmt.short(reset.new_epoch) : "—"));
-    resetCard.body.append(line("归档", reset.archive || "—"));
-  }
-  const expr = v.expression_updates;
-  if (expr && typeof expr === "object") {
-    const exprItems = Array.isArray(expr.items) ? expr.items : [];
-    resetCard.body.append(line("表达更新", `${exprItems.length} 条`));
-    if (exprItems.length) {
-      resetCard.body.append(dataDetails("查看全部字段", exprItems.slice(0, 8)));
+function personaScenes(scenes) {
+  const list = el("div", "persona-scenes");
+  for (const scene of scenes) {
+    const body = node("div");
+    if (scene.condition) {
+      const condition = disclosure("触发线索", "", el("p", "persona-text", scene.condition), null, true);
+      condition.classList.add("persona-field");
+      body.append(condition);
     }
+    body.append(scene.items.length ? personaFields(scene.items) : emptyNote("这个场景需要的内容已在常驻中。"));
+    list.append(disclosure(scene.title, "", body, null, true));
   }
+  return list;
+}
 
-  out.append(gridOf([phaseCard.box, resetCard.box]));
-  if (items.length) {
-    const wrap = el("div", "rows");
-    items.forEach((item, index) => {
-      const row = el("div", "tl-item");
-      row.style.borderBottom = "1px solid var(--rule-soft)";
-      row.append(el("div", "tl-at", String(items.length - index).padStart(2, "0")));
-      const dotEl = el("div", "tl-node");
-      dotEl.style.background = item.phase === "completed" ? C[0] : ["unreadable", "unknown"].includes(item.phase) ? C[4] : C[2];
-      row.append(dotEl);
-      const body = el("div", "tl-body"), title = el("div", "tl-title");
-      const phase = el("span", "q one", item.op_id || "—");
-      phase.style.fontFamily = "ui-monospace,monospace";
-      phase.style.fontSize = "12px";
-      title.append(phase);
-      title.append(pill(phaseLabels[item.phase] || item.phase || "—",
-        ["completed"].includes(item.phase) ? "ok" : ["unreadable", "unknown"].includes(item.phase) ? "bad" : "warn"));
-      if (item.epoch_matches) title.append(pill("本会话"));
-      if (item.db_marker_present) title.append(pill("有库标记"));
-      body.append(title);
-      const meta = [`插入 ${fmt.int(item.inserted_count)} 条`];
-      if (item.before_sha256) meta.push("前 " + item.before_sha256.slice(0, 8));
-      if (item.after_sha256) meta.push("后 " + item.after_sha256.slice(0, 8));
-      body.append(el("div", "tl-sub", meta.join(" · ")));
-      row.append(body);
-      wrap.append(row);
+function paintPersona(data, out) {
+  if (!data.available) {
+    out.append(emptyNote("尚未安装人格。"));
+    return;
+  }
+  if (data.fallback) out.append(el("p", "note", "按需装配当前不可用，对话会使用完整投影。"));
+  if (!data.mode) out.append(el("p", "note", "当前配置没有可用的人格投影。"));
+  const canRead = ["body", "isolated"].includes(targetMode);
+  if (!canRead) out.append(emptyNote("在 Alice 的「外部观察 → 正文观察」点击「打开 Lab 并留存正文」即可查看。"));
+  const groups = [
+    {key:"resident", title:"常驻", unit:"条", empty:"当前没有常驻表达材料。"},
+    {key:"scenes", title:"场景按需", unit:"个场景", empty:data.mode === "full"
+      ? "当前使用完整投影，采用的表达都在「常驻」中。" : "当前没有可按需读取的场景。"},
+    {key:"unused", title:"未采用", unit:"条", empty:"当前没有未采用的表达材料。"},
+  ];
+  for (const group of groups) {
+    const count = data.counts[group.key];
+    const wrap = node("div"), body = node("div"), status = el("p", "persona-read-status");
+    status.setAttribute("role", "status");
+    wrap.append(status, body);
+    const box = disclosure(group.title, `${count} ${group.unit}`, wrap);
+    box.classList.add("persona-group");
+    box.addEventListener("toggle", () => {
+      if (!box.open) {
+        if (personaRead?.box === box) clearPersonaDocument();
+        return;
+      }
+      if (!count) body.replaceChildren(emptyNote(group.empty));
+      else if (!canRead) body.replaceChildren(emptyNote("正文尚未授权。"));
+      else readPersonaGroup(group.key, box, body, status, data.revision);
     });
-    const detail = el("div");
-    detail.append(wrap, dataDetails("查看全部字段", v));
-    if (v.truncated || v.scan_incomplete) detail.append(el("p", "note", "本次扫描不完整，列表可能少于实际记录。"));
-    if (v.notice) detail.append(el("p", "note", v.notice));
-    const flag = v.truncated || v.scan_incomplete ? " · 扫描不完整" : "";
-    out.append(disclosure("导入记录", `${items.length} 条${flag} · 最近 ${opTime(items[0].op_id)}`,
-      detail, "op_id 可以对照 Alice 的日志定位。"));
+    out.append(box);
   }
+}
+
+function paintTools(data, out) {
+  const catalogue = data.catalogue || [];
+  const purposes = new Map(catalogue.map(item => [item.command, item]));
+  const requests = (data.requests || []).filter(request => request.calls.length || request.tool_receipts.length);
+  const statuses = {entered:"已进入执行", returned:"已返回回执", rejected:"已拒绝", skipped:"未执行", interrupted:"执行中断"};
+  const reasons = {capability_not_available:"本次调用未开放该工具", invalid_arguments:"参数校验未通过",
+    exploration_policy:"后台探索规则拒绝", memory_changed:"记忆或历史资料变更", persona_changed:"人格资料变更",
+    growth_changed:"人格或前情依据变更", worker_source_changed:"协作资料撤回或失效", source_changed:"联网来源失效"};
+  const execution = card("工具执行");
+  if (!requests.length) execution.body.append(emptyNote("还没有带调用记录的请求。"));
+  else {
+    const filter = node("label", "选择请求");
+    const select = node("select");
+    for (const [index, request] of requests.entries()) {
+      const channel = request.scope === "qq-owner" ? "QQ" : "本机";
+      const option = node("option", `${fmt.time(request.first_event_at)} · ${channel} · ${request.calls.length} 次模型调用`);
+      option.value = String(index);
+      select.append(option);
+    }
+    filter.append(select);
+    const result = node("div");
+    execution.body.append(filter, result);
+    const update = () => {
+      const request = requests[Number(select.value)];
+      const calls = request.calls.map((call, i) => [call, `第 ${i + 1} 次 · ${purposeLabel(call.purpose)}`]);
+      const names = new Map(calls.map(([call, name]) => [call.call_id, name]));
+      const receipts = new Map();
+      for (const receipt of request.tool_receipts) receipts.set(`${receipt.call_id}/${receipt.ordinal}`, receipt);
+      const entries = [...receipts.values()];
+      result.replaceChildren(kpis([
+        {label:"开放过的工具", value:new Set(request.calls.flatMap(call => call.tools)).size},
+        {label:"有回执的工具请求", value:entries.length || "—"},
+        {label:"拒绝或跳过", value:entries.length ? entries.filter(item => ["rejected", "skipped"].includes(item.state)).length : "—"}
+      ]));
+      if (entries.length) {
+        result.append(disclosure("执行回执", `${entries.length} 条`, table(
+          ["模型调用", "工具", "结果", "说明"],
+          entries.map(item => [names.get(item.call_id) || "调用未留存", purposes.has(item.command) ? item.command : "未登记工具",
+            item.state === "entered" && request.finished ? "未收齐回执" : statuses[item.state] || "状态未知",
+            reasons[item.reason] || (item.reported_problem ? "回执报告未完成或拒绝" :
+              item.result_chars == null ? "" : `${fmt.int(item.result_chars)} 字回执`)]), {cards:true})));
+      } else result.append(emptyNote("本请求没有工具执行回执。可展开各次模型调用查看当时开放的工具。"));
+      for (const [call, title] of calls) {
+        const tools = el("div", "rows");
+        for (const command of call.tools) tools.append(line(command || "未命名工具", purposes.get(command)?.summary || ""));
+        if (!call.tools.length) tools.append(emptyNote("本次未开放工具。"));
+        result.append(disclosure(title, `${call.tools.length} 项开放`, tools, null, true));
+      }
+    };
+    select.onchange = update;
+    update();
+  }
+  out.append(execution.box);
+  const groups = {ordinary:"常用工具", search:"联网搜索", source_recall:"来源与见闻检索", memory:"记忆",
+    history:"历史对话", reply_detail:"回复细节", workspace:"跨轮工作集", persona:"人格材料", worker:"协作",
+    learning:"见闻与观点", thought:"思想与探索"};
+  const inventory = el("div", "rows");
+  for (const [group, title] of Object.entries(groups)) {
+    const tools = catalogue.filter(item => item.group === group);
+    if (tools.length) inventory.append(disclosure(title, `${tools.length} 项`,
+      table(["命令", "用途"], tools.map(item => [item.command, item.summary]), {cards:true}), null, true));
+  }
+  out.append(disclosure("能力注册表", `${catalogue.length} 项`, inventory, "登记的能力按实际请求开放。"));
+}
+
+function clearObservedDetail(message = "") {
+  if (!detailRead) return;
+  const request = detailRead;
+  detailRead = null;
+  clearTimeout(request.timer);
+  request.controller?.abort();
+  request.body.replaceChildren();
+  if (message) request.body.append(emptyNote(message));
+  else request.box.open = false;
+}
+
+const sourceDetails = new Set(["candidate_detail", "source_detail", "insight_detail", "learning_detail"]);
+function canReadDetail(detail) {
+  return ["body", "isolated"].includes(targetMode) || (targetMode === "thoughts" && detail === "thought_detail")
+    || (targetMode === "sources" && sourceDetails.has(detail));
+}
+
+function observedEntry(title, meta, detail, params, render, privateTitle = false) {
+  if (!canReadDetail(detail)) return line(title, meta);
+  const body = node("div");
+  const box = disclosure(title, meta, body, null, true);
+  box.classList.add("observed-entry");
+  box.addEventListener("toggle", () => {
+    if (box.open) readObservedDetail(detail, params, box, body, render, privateTitle);
+    else if (detailRead?.box === box) clearObservedDetail();
+  });
+  return box;
+}
+
+function readObservedDetail(detail, params, box, body, render, privateTitle) {
+  clearObservedDetail();
+  if (!connectionId || document.hidden || !canReadDetail(detail)) return;
+  const identity = connectionId;
+  const request = {box, body, timer:null, controller:null, last:null};
+  detailRead = request;
+  body.replaceChildren(emptyNote("正在读取…"));
+  const current = () => detailRead === request && connectionId === identity && box.isConnected && box.open && !document.hidden;
+  async function read() {
+    const controller = new AbortController();
+    request.controller = controller;
+    const timeout = setTimeout(() => controller.abort(), BODY_CHECK_MS);
+    try {
+      const {result} = await api("observe", params, {topic:detail, connection_id:identity}, controller.signal);
+      if (!current()) return;
+      if (result.status !== "ok") throw new Error(result.error || "暂时无法核对资料状态。");
+      if (!result.available) {
+        if (privateTitle) box.querySelector(".more-title").textContent = "记录已变更";
+        clearObservedDetail(privateTitle ? "记录已变化或来源已失效，刷新后查看。" : "内容已失效或已撤回。");
+        return;
+      }
+      const signature = JSON.stringify(result);
+      if (signature !== request.last) {
+        request.last = signature;
+        body.replaceChildren();
+        render(result, body);
+      }
+      request.timer = setTimeout(read, BODY_CHECK_MS);
+    } catch (error) {
+      if (!current()) return;
+      if (["invalid_grant", "connection_changed"].includes(error.code)) connect(null, "观察连接已失效，请从 Alice 重新打开。");
+      else clearObservedDetail(error.name === "AbortError" ? "读取超时，请重新展开。" : error.message);
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  read();
+}
+
+function renderSourceDetail(result, body) {
+  function summary(source, parent) {
+    if (source.url) {
+      const link = node("a", source.title || "打开原网页");
+      link.href = source.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      parent.append(link);
+    } else if (source.title) parent.append(el("p", "card-sub", source.title));
+    if (source.coverage) parent.append(el("p", "card-sub", `读取范围 · ${source.coverage}`));
+    if (source.uncertainty) parent.append(el("p", "card-sub", `不确定之处 · ${source.uncertainty}`));
+  }
+  summary(result, body);
+  if (result.platform === "wikipedia") {
+    const licence = node("a", "CC BY-SA 4.0");
+    licence.href = "https://creativecommons.org/licenses/by-sa/4.0/";
+    licence.target = "_blank";
+    licence.rel = "noopener noreferrer";
+    const note = el("p", "card-sub", "维基百科节选 · ");
+    note.append(licence);
+    body.append(note);
+  }
+  function paragraph(label, value) {
+    if (!value) return;
+    const section = el("div", "source-entry");
+    section.append(node("h4", label), node("pre", value));
+    body.append(section);
+  }
+  paragraph("关联兴趣", result.interest);
+  paragraph("资料摘要", result.summary);
+  paragraph("作者的说法", result.author_view);
+  paragraph("Alice 的暂时判断", result.interpretation);
+  paragraph("可以继续聊", result.question);
+  paragraph("价值依据", result.reason);
+  paragraph("维护理由", result.retention_reason);
+  if (result.text) {
+    const text = result.text + (result.truncated ? "\n…（只展示开头）" : "");
+    if (Object.hasOwn(result, "summary")) paragraph("取得的原文依据", text);
+    else body.append(node("pre", text));
+  }
+  if (result.insight_ids?.length) body.append(el("p", "card-sub", `关联见闻 · ${result.insight_ids.map(id => `#${id}`).join("、")}`));
+  if (result.sources?.length) {
+    body.append(node("h4", "保存时保留的来源"));
+    for (const source of result.sources) {
+      const entry = el("div", "source-entry");
+      summary(source, entry);
+      if (source.excerpt) entry.append(disclosure("已保存的节选", "",
+        node("pre", source.excerpt + (source.excerpt_truncated ? "\n…（只展示开头）" : "")), null, true));
+      body.append(entry);
+    }
+  }
+}
+
+const discoveryPlatforms = {web:"网页", wikipedia:"维基百科", tieba:"百度贴吧", bilibili:"哔哩哔哩", zhihu:"知乎"};
+function discoveryPlatform(platform) {
+  return Object.hasOwn(discoveryPlatforms, platform) ? discoveryPlatforms[platform] : "外部资料";
+}
+
+function paintDiscoveryActivity(data, out) {
+  const stages = {
+    queued:"等待开始", starting:"正在准备", running:"正在寻找", plan:"正在选择角度",
+    search:"正在搜索", read:"正在读取", interpret:"正在整理", reflect:"正在消化见闻",
+    planning:"正在选择角度", searching:"正在搜索", reading:"正在读取", synthesizing:"正在整理",
+    bili_search:"正在搜索 B 站", bili_read:"正在读取视频简介", bili_http:"正在访问 B 站",
+    tieba_page:"正在读取贴吧回帖", tieba_forum_check:"正在检测吧名",
+    browser_search:"正在通过浏览器搜索", browser_read:"正在通过浏览器读取",
+    browser_resource:"正在加载浏览器资源", committing:"正在保存",
+    completed:"已完成", succeeded:"已完成", skipped:"已跳过", cancelled:"已停止",
+    cancelling:"正在停止", draining:"正在收回任务", failed:"未完成", unavailable:"服务不可用", interrupted:"已中断",
+  };
+  const providers = {native:"站内搜索", browser:"独立浏览器", bing_rss:"Bing RSS", brave:"Brave", searxng:"SearXNG"};
+  const biliStages = {device:"匿名设备准备", wbi_keys:"搜索参数准备", search:"视频搜索", video_info:"读取视频简介"};
+  const tiebaStages = {search:"搜索公开主帖", read:"读取帖子文字", forum_check:"检测吧名"};
+  function run(row) {
+    const state = (row.state === "running" && stages[row.phase]) || stages[row.state] || "状态未知";
+    const meta = [fmt.time(row.started_at), row.finished_at && fmt.dur((row.finished_at - row.started_at) * 1000),
+      row.cards != null && `资料 ${fmt.int(row.cards)} 份`].filter(Boolean).join(" · ");
+    const detail = el("div", "rows");
+    if (row.reason_message) detail.append(el("p", "card-sub", row.reason_message));
+    const diagnostic = row.diagnostic || {};
+    const counts = row.search_summary?.kind ? row.search_summary : diagnostic;
+    if (counts.kind === "search_results") {
+      detail.append(line(`${discoveryPlatform(counts.platform)} · ${providers[counts.provider] || "搜索服务"}`,
+        `收到 ${counts.received} 条 · 符合范围 ${counts.accepted} 条 · 本轮候选 ${counts.returned} 条`));
+      if (counts.rejected || counts.unsupported || counts.duplicates) detail.append(el("p", "card-sub",
+        `范围或字段不符 ${counts.rejected} 条 · 不支持 ${counts.unsupported} 条 · 重复 ${counts.duplicates} 条`));
+    }
+    const stage = (diagnostic.platform === "tieba" ? tiebaStages : biliStages)[diagnostic.stage];
+    if (diagnostic.kind !== "search_results" && stage) {
+      const meta = [];
+      if (Object.hasOwn(diagnostic, "api_code")) meta.push(
+        diagnostic.api_code == null ? "未取得接口返回码" : `接口返回码 ${diagnostic.api_code}`);
+      if (diagnostic.verification_required != null) meta.push(diagnostic.verification_required ? "平台要求额外验证" : "未观察到额外验证");
+      detail.append(line(stage, meta.join(" · ")));
+    }
+    return detail.children.length ? disclosure(state, meta, detail, null, true) : line(state, meta);
+  }
+  const activity = card("搜索活动", "", {text:data.enabled ? "已开启" : "已暂停", tone:data.enabled ? "ok" : ""});
+  const recent = (data.recent || []).filter(row => row.id !== data.task?.id);
+  if (data.task) activity.body.append(run(data.task));
+  else activity.body.append(emptyNote("暂无搜索活动。"));
+  if (recent.length) {
+    const history = el("div", "rows");
+    history.append(...recent.map(run));
+    activity.body.append(disclosure("近期活动", `${recent.length} 次`, history, null, true));
+  }
+  const budget = data.budget || {}, storage = data.storage || {};
+  const usage = el("div", "discovery-meters");
+  const amount = (n, bytes) => bytes && Number.isFinite(n)
+    ? (n / 1048576).toLocaleString("zh-CN", {maximumFractionDigits:2}) : fmt.int(n);
+  function meter(label, used, limit, bytes = false) {
+    const row = el("div", "discovery-meter");
+    const unit = bytes ? " MiB" : "";
+    const value = [amount(used, bytes) + unit, limit === null ? "不限" : amount(limit, bytes) + unit].join(" / ");
+    row.append(line(label, value));
+    if (Number.isFinite(used) && Number.isFinite(limit) && limit > 0) {
+      const progress = node("meter");
+      progress.max = limit;
+      progress.value = Math.min(used, limit);
+      progress.setAttribute("aria-label", `${label} ${value}`);
+      row.append(progress);
+    }
+    usage.append(row);
+  }
+  for (const [key, label] of Object.entries({queries:"查询", models:"后台模型请求", network:"网络尝试",
+    bytes:"响应正文", shares:"自动分享", memory_writes:"写入正式见闻"})) {
+    meter(label, budget[`${key}_used`], budget[`${key}_limit`], key === "bytes");
+  }
+  meter("来源内容池", storage.used_bytes, storage.limit_bytes, true);
+  activity.body.append(disclosure("用量与容量", budget.day || "", usage,
+    data.search_quota_testing ? "搜索额度测试已开启。用量仍在记录。" : "每日用量按北京时间统计。", true));
+  out.append(activity.box);
+}
+
+function paintSources(data, out) {
+  if (!canReadDetail("source_detail")) out.append(el("p", "card-sub",
+    "从 Alice 的「联网搜索」打开此页，即可展开阅读资料与见闻。"));
+  const statuses = {available:"有效", expired:"已到期", revoked:"已撤回"};
+  const tiers = {normal:"一般", high:"较高", low:"较低"};
+  const retention = {keep:"继续保留", warehouse:"移入仓库", promote:"保留到长期层", expire:"将遗忘", dependent:"随必要依据遗忘"};
+  const candidates = card("找到的资料", "搜索后整理成资料卡的材料。");
+  const packets = card("联网资料", "Alice 实际读取并登记的来源。");
+  const insights = card("见闻", "已正式保存的外部见闻及其保留依据。");
+  function append(parent, list, description, detail, empty) {
+    if (!list.length) parent.append(emptyNote(empty));
+    const rows = list.map((item, index) => {
+      const {title, subtitle} = description(item, index);
+      return item.status && item.status !== "available" ? line(title, subtitle)
+        : observedEntry(title, subtitle, detail, {id:String(item.id ?? item.memory_id)}, renderSourceDetail);
+    });
+    parent.append(...rows.slice(0, 10));
+    if (rows.length > 10) {
+      const more = el("div", "rows");
+      more.append(...rows.slice(10));
+      parent.append(disclosure("查看更多", `另有 ${rows.length - 10} 条`, more, null, true));
+    }
+  }
+  if (data.candidates) append(candidates.body, data.candidates, (item, index) => ({
+    title:`${discoveryPlatform(item.platform)} · ${index + 1}`,
+    subtitle:[fmt.time(item.created_at), item.trigger_kind === "chat" ? "聊天查找" : "按兴趣寻找",
+      item.disabled ? "已停用" : item.used_at ? "已提供给对话" : "待使用",
+      item.expires_at && `到期 ${fmt.time(item.expires_at)}`].filter(Boolean).join(" · ")
+  }), "candidate_detail", "暂无找到的资料。");
+  append(packets.body, data.packets || [], (item, index) => ({
+    title:`${discoveryPlatform(item.platform)} · ${index + 1}`,
+    subtitle:`${fmt.time(item.created_at)} · ${statuses[item.status] || "状态未知"}${item.expires_at ? ` · 到期 ${fmt.time(item.expires_at)}` : ""}`
+  }), "source_detail", "暂无联网资料。");
+  append(insights.body, data.insights || [], item => ({
+    title:`见闻 #${item.id}`,
+    subtitle:[fmt.time(item.created_at), layerLabels[item.layer], tiers[item.value_tier]].filter(Boolean).join(" · ")
+  }), "insight_detail", "暂无有效见闻。");
+  if (data.review) {
+    const preview = el("div", "rows");
+    append(preview, data.review, item => ({
+      title:`记忆 #${item.memory_id}`,
+      subtitle:[retention[item.retention_action] || "等待复核", item.compression].filter(Boolean).join(" · ")
+    }), "learning_detail", "暂无可复核的见闻。");
+    insights.body.append(disclosure("见闻维护预览", `${data.review.length} 条`, preview,
+      "保留决定随价值、实际使用和来源有效期变化。", true));
+  }
+  if (data.candidates) out.append(candidates.box);
+  if (data.activity) paintDiscoveryActivity(data.activity, out);
+  out.append(packets.box, insights.box);
 }
 
 /* ---------- 页面装配 ---------- */
@@ -1120,13 +1714,20 @@ const topics = {
   schedule: {title:"调度权重", sub:"谁在决定 Alice 接下来做什么，以及为什么。"},
   context: {title:"上下文", sub:"每次请求装了什么、装了多少；完整观测器另有入口。"},
   memory: {title:"记忆", sub:"三层记忆的存量、使用与期限状态。"},
-  questions: {title:"疑问", sub:"Alice 手头的问题、来源与推进状态。"},
+  questions: {title:"思想与探索", sub:"查看疑问、思辨、探索进展和联系记录。"},
   calls: {title:"模型调用", sub:"每次调用的耗时、用量与去向。"},
-  persona_operations: {title:"人格导入", sub:"人格文件安装与迁移的操作日志。"},
+  tools: {title:"工具层", sub:"查看每次模型调用开放的能力和宿主记录的执行结果。"},
+  sources: {title:"联网资料与见闻", sub:"查看找到的资料、搜索活动与用量，以及已保存的见闻。"},
+  persona_library: {title:"人格导入", sub:"当前人格在本机聊天中的使用方式。"},
 };
 
 function setPage(next) {
-  if (next !== "dashboard") clearMemoryBody();
+  if (next !== "dashboard") {
+    clearMemoryBody();
+    clearPersonaDocument();
+    clearObservedDetail();
+    clearThoughtWatch();
+  }
   page = next;
   const connected = Boolean(targetMode);
   byId("gate").hidden = next !== "gate";
@@ -1145,10 +1746,10 @@ function setPage(next) {
     byId("page-sub").textContent = topics[topic]?.sub || "";
   } else if (next === "bench") {
     byId("page-title").textContent = "测试台";
-    byId("page-sub").textContent = "隔离实例里的可写操作；日常连接只读。";
+    byId("page-sub").textContent = "在隔离实例中执行测试。";
   } else {
     byId("page-title").textContent = "连接 Alice";
-    byId("page-sub").textContent = "从 Alice 的设置生成只读授权码，或启动独立测试实例。";
+    byId("page-sub").textContent = "观察日常 Alice，或启动独立测试实例。";
   }
 }
 function feedback(message, bad = false) {
@@ -1161,23 +1762,51 @@ function stamp() {
   byId("stamp").textContent = loadedAt.toLocaleTimeString("zh-CN", {hour:"2-digit", minute:"2-digit", second:"2-digit"}) + " 更新";
 }
 async function show(next = topic) {
+  const revision = ++viewRevision;
+  if (thoughtWatch) byId("observations").replaceChildren();
+  clearThoughtWatch();
   if (next !== "memory") clearMemoryBody();
+  clearPersonaDocument();
+  clearObservedDetail();
   if (next !== "context") {
     unmountContext();
-    const data = await api("observe", {}, {topic:next});
+    const identity = connectionId;
+    const data = await api("observe", {}, {topic:next, connection_id:identity});
+    if (connectionId !== identity || revision !== viewRevision) return;
     const value = data.result;
     if (value && value.status && value.status !== "ok") throw new Error(value.error || "数据暂不可读，请稍后再试");
     topic = next;
     const output = byId("observations");
     output.hidden = false;
+    clearPersonaDocument();
     output.replaceChildren();
     byId("body-controls").hidden = !(next === "memory" && ["body", "isolated"].includes(targetMode));
     setPage("dashboard");
     if (next === "schedule") paintSchedule(value, output);
     else if (next === "memory") paintMemory(value, output);
-    else if (next === "questions") paintQuestions(value, output);
+    else if (next === "questions") {
+      if (!document.hidden) {
+        const questions = el("div", "thought-list");
+        const history = el("div", "thought-list");
+        output.append(questions, history);
+        paintQuestions(value, questions);
+        if (canReadDetail("thought_detail")) watchThoughts(value, questions, identity);
+        try {
+          const {result} = await api("observe", {}, {topic:"thought_history", connection_id:identity});
+          if (identity !== connectionId || revision !== viewRevision || !history.isConnected) return;
+          if (result.status !== "ok") throw new Error("暂时无法读取活动与联系。");
+          paintThoughtHistory(result, history, value);
+        } catch (error) {
+          if (identity !== connectionId || revision !== viewRevision || !history.isConnected) return;
+          if (["invalid_grant", "connection_changed"].includes(error.code)) throw error;
+          history.append(emptyNote(error.code === "invalid_read" ? "此版本 Alice 尚未提供活动与联系记录。" : error.message));
+        }
+      }
+    }
     else if (next === "calls") paintCalls(value, output);
-    else if (next === "persona_operations") paintPersona(value, output);
+    else if (next === "tools") paintTools(value, output);
+    else if (next === "sources") paintSources(value, output);
+    else if (next === "persona_library") paintPersona(value, output);
     else output.append(dataDetails("查看全部字段", value));
     stamp();
     return;
@@ -1197,7 +1826,8 @@ async function load(next = topic) {
     await show(next);
     feedback("");
   } catch (err) {
-    feedback(err.message, true);
+    feedback(next === "persona_library" && err.code === "invalid_read"
+      ? "当前 Alice 版本尚未提供人格卡片，请更新后重连。" : err.message, true);
     if (["invalid_grant", "connection_changed"].includes(err.code)) connect(null, "观察连接已失效，请重新连接。");
   } finally {
     byId("observe").classList.remove("busy");
@@ -1223,9 +1853,12 @@ async function perform(operation) {
 function connect(mode, message, url) {
   unmountContext();
   clearMemoryBody();
+  clearPersonaDocument();
+  clearObservedDetail();
+  clearThoughtWatch();
   clearTimeout(grantExpiry);
   connectionId = null;
-  targetMode = mode; epoch = null; armed = null;
+  targetMode = mode; epoch = null; armed = null; thoughtManagement = false;
   byId("connection").textContent = message;
   byId("connected-actions").hidden = !mode;
   byId("target").hidden = !url;
@@ -1268,7 +1901,7 @@ function checkMemoryBody(identity, revision, id) {
   memoryBodyTimer = setTimeout(async () => {
     if (!currentMemoryBody(identity, revision)) return;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), MEMORY_BODY_CHECK_MS);
+    const timeout = setTimeout(() => controller.abort(), BODY_CHECK_MS);
     memoryBodyRequest = controller;
     try {
       const {result} = await api("observe", {id}, {topic:"memory_status", connection_id:identity}, controller.signal)
@@ -1288,13 +1921,81 @@ function checkMemoryBody(identity, revision, id) {
       clearTimeout(timeout);
       if (memoryBodyRequest === controller) memoryBodyRequest = null;
     }
-  }, MEMORY_BODY_CHECK_MS);
+  }, BODY_CHECK_MS);
+}
+
+function clearPersonaDocument(message = "") {
+  if (!personaRead) return;
+  const request = personaRead;
+  personaRead = null;
+  clearTimeout(request.timer);
+  request.controller?.abort();
+  request.output.replaceChildren();
+  request.status.textContent = message;
+  if (!message) request.box.open = false;
+}
+
+function readPersonaGroup(group, box, output, status, revision) {
+  clearPersonaDocument();
+  const identity = connectionId;
+  if (!identity || document.hidden || !["body", "isolated"].includes(targetMode)) return;
+  const request = {box, output, status, timer: null, controller: null};
+  personaRead = request;
+  status.textContent = "正在读取…";
+  const current = () => personaRead === request && identity === connectionId && box.isConnected && box.open
+    && page === "dashboard" && topic === "persona_library" && !document.hidden;
+
+  async function read(checkOnly = false) {
+    if (!current()) return;
+    const controller = new AbortController();
+    request.controller = controller;
+    const timeout = setTimeout(() => controller.abort(), BODY_CHECK_MS);
+    try {
+      const params = checkOnly ? {revision} : {revision, group};
+      const {result} = await api("observe", params, {topic:"persona_library", connection_id:identity}, controller.signal);
+      if (!current()) return;
+      if (result.status !== "ok") throw new Error(result.error || "Alice 忙碌，请稍后再查看。");
+      if (!result.available) {
+        clearPersonaDocument("人格已变化，请刷新后查看。");
+        return;
+      }
+      if (!checkOnly) {
+        output.replaceChildren(group === "scenes" ? personaScenes(result.items) : personaFields(result.items));
+        status.textContent = "";
+      }
+      request.timer = setTimeout(() => read(true), BODY_CHECK_MS);
+    } catch (error) {
+      if (!current()) return;
+      if (["invalid_grant", "connection_changed"].includes(error.code)) {
+        connect(null, "观察连接已失效，请重新连接。");
+      } else {
+        clearPersonaDocument(error.name === "AbortError" ? "读取超时，请重新展开。" : error.message);
+      }
+    } finally {
+      clearTimeout(timeout);
+      request.controller = null;
+    }
+  }
+  read();
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) clearMemoryBody();
+  if (document.hidden) {
+    clearMemoryBody();
+    clearPersonaDocument();
+    clearObservedDetail();
+    if (thoughtWatch) {
+      clearThoughtWatch();
+      byId("observations").replaceChildren();
+    }
+  } else if (topic === "questions" && page === "dashboard" && canReadDetail("thought_detail")) load("questions");
 });
-window.addEventListener("pagehide", clearMemoryBody);
+window.addEventListener("pagehide", () => {
+  clearMemoryBody();
+  clearPersonaDocument();
+  clearObservedDetail();
+  clearThoughtWatch();
+});
 function showConnection(info) {
   if (info.mode === "isolated") {
     connect("isolated", `隔离实例 · Alice ${info.app_version} · ${info.lab_profile}`, info.url);
@@ -1304,11 +2005,14 @@ function showConnection(info) {
     byId("search-test-label").hidden = !info.test_controls;
     byId("p1").hidden = !info.lab_experiments;
   } else if (info.mode) {
-    connect(info.mode, `日常实例 · 只读${info.mode === "body" ? "（含正文）" : "元数据"} · 至 ${new Date(info.expires_at * 1000).toLocaleTimeString("zh-CN", {hour:"2-digit", minute:"2-digit"})}`);
+    const scopeLabel = {body:"（含正文）", thoughts:"（含思想正文）", sources:"（含联网资料与见闻正文）", metadata:"元数据"}[info.mode] || "元数据";
+    const access = info.manage_thoughts === true ? "思想与探索管理" : `只读${scopeLabel}`;
+    connect(info.mode, `日常实例 · ${access} · 至 ${new Date(info.expires_at * 1000).toLocaleTimeString("zh-CN", {hour:"2-digit", minute:"2-digit"})}`);
     const left = info.expires_at * 1000 - Date.now();
     grantExpiry = setTimeout(() => connect(null, "观察授权已到期，请重新连接。"), Math.max(0, left));
   }
   connectionId = info.connection_id || null;
+  thoughtManagement = info.manage_thoughts === true;
 }
 
 /* ---------- 上下文观测桥 ---------- */
@@ -1372,16 +2076,6 @@ async function api(action, params = {}, fields = {}, signal) {
   }
   return data;
 }
-byId("pair").onsubmit = (event) => {
-  event.preventDefault();
-  perform(async () => {
-    const input = event.target.elements.key;
-    const key = input.value.trim();
-    input.value = "";
-    showConnection(await api("pair", {key}));
-    await show("schedule");
-  });
-};
 byId("start").onsubmit = (event) => {
   event.preventDefault();
   perform(async () => {
@@ -1428,7 +2122,7 @@ byId("body-form").onsubmit = (event) => {
   const revision = memoryBodyRevision;
   if (!currentMemoryBody(identity, revision)) return;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), MEMORY_BODY_CHECK_MS);
+  const timeout = setTimeout(() => controller.abort(), BODY_CHECK_MS);
   memoryBodyRequest = controller;
   const id = event.target.elements.id.value.trim();
   const button = event.submitter;
@@ -1495,5 +2189,5 @@ setPage("gate");
 if (sessionKey) perform(async () => {
   const connection = await api("connection");
   showConnection(connection);
-  if (connection.mode) await show("schedule");
+  if (connection.mode) await show(({thoughts:"questions", sources:"sources"})[connection.mode] || "schedule");
 });

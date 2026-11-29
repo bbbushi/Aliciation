@@ -1,44 +1,43 @@
 "use strict";
 (() => {
-  const form = document.getElementById("lab-pairing-form");
-  if (!form) return;
-  const revoke = document.getElementById("lab-revoke");
-  const code = document.getElementById("lab-code");
-  const label = document.getElementById("lab-code-label");
-  const status = document.getElementById("lab-pairing-status");
-  const submit = form.querySelector("button[type=submit]");
   const open = document.getElementById("lab-open");
+  if (!open) return;
+  const openBody = document.getElementById("lab-open-body");
+  const revoke = document.getElementById("lab-revoke");
   const openStatus = document.getElementById("lab-open-status");
-  let pending = false;
-  async function send(action) {
-    if (pending) return;
-    pending = true;submit.disabled = revoke.disabled = true;
-    code.value = "";label.hidden = true;
-    status.textContent = "正在处理…";
-    try {
-      const payload = action === "issue" ? {action,mode:form.elements.body.checked ? "body" : "metadata"} : {action};
-      const response = await fetch("/api/lab/v1/grant", {method:"POST",
-        headers:{"X-Alice-Intent":"lab-pairing","Content-Type":"application/json"},body:JSON.stringify(payload)});
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "未能确认授权");
-      if (action === "issue") {
-        code.value = `${result.port}:${result.token}`;label.hidden = false;code.select();
-        status.textContent = `只读授权有效至 ${new Date(result.expires_at * 1000).toLocaleTimeString()}。`;
-      } else status.textContent = "已撤销当前观察授权。";
-    } catch (error) {status.textContent = error.message;}
-    finally {pending = false;submit.disabled = revoke.disabled = false;}
+  const bodyStatus = document.getElementById("lab-body-status");
+  async function perform(button, message, progress, action) {
+    if (open.disabled || button.disabled) return;
+    const controls = new Set([open, openBody, revoke, button]);
+    for (const control of controls) control.disabled = true;
+    openStatus.textContent = "";
+    bodyStatus.textContent = "";
+    message.textContent = progress;
+    try {message.textContent = await action();}
+    catch (error) {message.textContent = error.message;}
+    finally {
+      for (const control of controls) control.disabled = false;
+    }
   }
-  form.onsubmit = (event) => {event.preventDefault();send("issue");};
-  revoke.onclick = () => send("revoke");
-  open.onclick = async () => {
-    open.disabled = true;openStatus.textContent = "正在打开…";
-    try {
+  revoke.onclick = () => perform(revoke, bodyStatus, "正在结束观察…", async () => {
+    const response = await fetch("/api/lab/v1/grant", {method:"POST",
+      headers:{"X-Alice-Intent":"lab-pairing","Content-Type":"application/json"},
+      body:JSON.stringify({action:"revoke"})});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "未能结束观察");
+    return "已结束连接，停止留存新的上下文正文。";
+  });
+  function launch(button, message, mode = "metadata") {
+    return perform(button, message, "正在打开…", async () => {
       const response = await fetch("/api/lab/v1/open", {method:"POST",
-        headers:{"X-Alice-Intent":"lab-pairing","Content-Type":"application/json"},body:"{}"});
+        headers:{"X-Alice-Intent":"lab-pairing","Content-Type":"application/json"},
+        body:JSON.stringify({mode})});
       const result = await response.json();
       if (!response.ok || result.status !== "opened") throw new Error(result.error || "未能打开 Lab");
-      openStatus.textContent = "已在系统浏览器打开。";
-    } catch (error) {openStatus.textContent = error.message;}
-    finally {open.disabled = false;}
-  };
+      return "已在系统浏览器打开。";
+    });
+  }
+  open.onclick = () => launch(open, openStatus);
+  openBody.onclick = () => launch(openBody, bodyStatus, "body");
+  window.AliceLabLauncher = {launch};
 })();

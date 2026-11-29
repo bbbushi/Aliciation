@@ -173,7 +173,7 @@ def _aggregate_requests(events, count: int) -> list[dict]:
                       "session_epoch": event.get("session_epoch"), "scope": event.get("scope"),
                       "storage": event.get("storage"), "first_event_at": event.get("ts"),
                       "last_event_at": event.get("ts"), "event_count": 0, "calls": {},
-                      "call_order": [], "blocks": [], "selections": [], "gaps": [],
+                      "call_order": [], "blocks": [], "selections": [], "gaps": [], "tool_receipts": [],
                       "reply_postprocess": None, "reply_sections": None, "finished": False,
                       "delivery": None, "assistant_turn_id": None}
             order[rid] = bucket
@@ -187,6 +187,10 @@ def _aggregate_requests(events, count: int) -> list[dict]:
                 ("seq", "kind", "name", "chars", "content_hash", "estimated_tokens", "body_state")})
         elif etype == "selection_decided":
             bucket["selections"].append({k: data.get(k) for k in ("source_id", "included", "reason")})
+        elif etype == "tool_receipt":
+            bucket["tool_receipts"].append({**{k: data.get(k) for k in
+                ("command", "ordinal", "state", "reason", "result_chars", "reported_problem")},
+                "call_id": (event.get("parent") or {}).get("call_id"), "at": event.get("ts")})
         elif etype == "call_prepared":
             call = {"call_id": data.get("call_id"), "purpose": data.get("purpose"),
                     "tool_round": data.get("tool_round"),
@@ -363,7 +367,168 @@ def persona_operations(store, *, limit="20"):
         reset = {"phase": "journal_unreadable"}
     from .expression_update import public_status as expression_status
     return {**projection, "expression_updates": expression_status(store, limit=count),
-            "reset": reset, "notice": "只读操作元数据，不触发恢复；启动已被恢复阻止时此接口不可用。"}
+            "reset": reset,
+            "notice": "只读操作元数据，不触发恢复；启动已被恢复阻止时此接口不可用。"}
+
+
+def _material_library(material, cfg):
+    from . import persona_interpretation as pi, persona_material as pm
+
+    plan = pm.projection_plan(material, cfg)
+    effective = plan["material"]
+    supported = plan["supported_modes"]
+    requested = cfg.persona.expression_mode
+    mode = requested if requested in supported else "full" if "full" in supported else None
+    if mode == "registry":
+        core = set(plan["core_ids"])
+    elif mode == "full":
+        core = set(pm.full_ids(effective)[0])
+    else:
+        core = set()
+
+    blocks = effective["blocks"]
+    by_id = {b["block_id"]: b for b in blocks}
+    interpretations = effective.get("interpretation", {}).get("blocks", {})
+    reached = set(core)
+
+    def field_title(bid, *, original=False):
+        heading = by_id[bid]["heading_path"].strip()
+        if heading:
+            return heading
+        kind = effective["classifications"][bid]["kind"]
+        interpretation = interpretations.get(bid, {})
+        layers = "、".join(layer for layer in pi.LAYERS if layer in interpretation.get("layers", ()))
+        if original and interpretation.get("use") in ("derived", "reference") and layers:
+            return layers
+        if kind in ("表达习惯", "反应模式", "示例", "观点候选"):
+            return kind
+        if not original and interpretation.get("use") == "derived":
+            return "提炼的表达倾向"
+        return layers or {"混合": "混合材料", "待分类": "待分类材料"}.get(kind, kind)
+
+    def item(bid):
+        return {"title": field_title(bid), "text": pi.effective_text(effective, bid)}
+
+    scenes = []
+    if mode == "registry":
+        for bundle in plan["catalogue"]:
+            members = set(pm.bundle_closure(effective, bundle) or ())
+            reached.update(members)
+            scenes.append({"title": bundle["label"], "condition": " / ".join(bundle["cues"]),
+                           "items": [item(b["block_id"]) for b in blocks if b["block_id"] in members - core]})
+
+    unused = []
+    statuses = {"pending": "等待确认或分类", "paused": "已暂停", "isolated": "已隔离"}
+    uses = {"reference": "仅作理解参考", "disabled": "已停用", "pending": "尚待理解"}
+    excluded = {r["block_id"]: r["reason"] for r in plan["full_exclusions"]}
+    routes = {r["block_id"]: r for r in plan["coverage"]}
+    enabled_members = {bid for b in effective["bundles"] if b["enabled"] for bid in b["block_ids"]}
+    disabled_members = {bid for b in effective["bundles"] if not b["enabled"] for bid in b["block_ids"]} - enabled_members
+    for block in blocks:
+        bid = block["block_id"]
+        row = effective["classifications"][bid]
+        understood = interpretations.get(bid, {})
+        original = effective["source_text"][block["start"]:block["end"]]
+        title = field_title(bid, original=True)
+        if bid not in reached:
+            reason = uses.get(understood.get("use")) or statuses.get(row["status"])
+            if not reason:
+                if row["placement"] == "仅存档":
+                    reason = "仅存档"
+                elif mode == "registry" and routes[bid]["state"] == "excluded":
+                    reason = routes[bid]["reason"]
+                elif mode == "full":
+                    reason = excluded.get(bid) or ("所属场景已停用" if bid in disabled_members else "未进入完整投影")
+                else:
+                    reason = "当前模式没有可用装配路径"
+            unused.append({"title": title, "text": original, "reason": reason})
+        elif understood.get("use") == "derived":
+            unused.append({"title": title, "text": original, "reason": "原文仅作参考，采用的是提炼后的表达"})
+        else:
+            unused.extend({"title": title, "text": x["quote"], "reason": x["reason"]}
+                          for x in understood.get("exclusions", []))
+    return mode, {"resident": [item(b["block_id"]) for b in blocks if b["block_id"] in core],
+                  "scenes": scenes, "unused": unused}
+
+
+def _legacy_persona_library(snapshot, cfg):
+    from . import expression, persona_context as pc, persona_residency as residency
+
+    package = snapshot["expression_package"]
+    contract = snapshot.get("assembly")
+    mode, scenes = "full", []
+    registry = cfg.persona.expression_mode == "registry" and residency.activation_status(snapshot, cfg)["ready"]
+    if package is not None:
+        entries = {row["id"]: {"title": residency.GROUP_LABELS[group],
+                               "text": residency.runtime_entry_text(row, group).partition("\n")[2]}
+                   for group in expression.GROUPS for row in package[group]}
+        if registry:
+            mode = "registry"
+            core, _ = residency.core_closure(contract, residency._by_id(package))
+            frozen = residency.effective_limits(contract, {k: getattr(cfg.expression, k) for k in residency.LIMIT_DEFAULTS})
+            catalogue = residency.catalogue(contract, package, purpose="chat", limits=frozen)
+            scene_ids = {row["id"] for row in catalogue}
+            reached = set(core)
+            for bundle in contract["bundles"]:
+                if bundle["id"] not in scene_ids:
+                    continue
+                parts = residency.bundle_parts(contract, package, bundle)
+                reached.update(parts["closure"])
+                scenes.append({"title": bundle["label"], "condition": bundle["when"],
+                               "items": [item for eid, item in entries.items() if eid in parts["new_ids"]]})
+        else:
+            pc.render_expression_reference(snapshot, cfg=cfg)
+            reached = core = {r["id"] for r in expression.entries(package) if "chat" in r["purposes"]}
+        resident = [item for eid, item in entries.items() if eid in core]
+        unused = [{**item, "reason": "当前聊天装配未使用"} for eid, item in entries.items() if eid not in reached]
+    else:
+        selection = {}
+        pc.render_expression_reference(snapshot, cfg=cfg, metadata=selection)
+        styles = set(selection["selected_style_indices"])
+        samples = set(selection["sample_ids"])
+        style_items = [(title, body) for title, items in pc._style_sections(snapshot) for body in items]
+        entries = [({"title": title, "text": body}, i in styles) for i, (title, body) in enumerate(style_items)]
+        entries.extend(({"title": "表达样本", "text": s["body"]}, s["id"] in samples)
+                       for s in snapshot["samples"])
+        resident = [item for item, adopted in entries if adopted]
+        unused = [{**item, "reason": "超出完整投影预算"} for item, adopted in entries if not adopted]
+    return mode, {"resident": resident, "scenes": scenes, "unused": unused}
+
+
+def persona_library(_store, *, cfg, group=None, revision=None):
+    """Current installed expression routes. Metadata responses contain only counts and mode."""
+    from .persona_context import parse_snapshot
+
+    if group not in (None, "resident", "scenes", "unused"):
+        raise ObservationError("人格材料分类无效")
+    if (group is not None or revision is not None) and (
+            not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)):
+        raise ObservationError("请刷新人格页面后查看正文")
+    path = paths.PERSONA_FILE
+    if not _safe_file(path):
+        return {"available": False}
+    info = path.stat()
+    signature = f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}:{cfg.persona.expression_mode}"
+    identity = hashlib.sha256(signature.encode()).hexdigest()
+    if revision is not None and (revision != identity or group is None):
+        return {"available": revision == identity}
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(FILE_DETAIL_LIMIT + 1)
+        if len(raw) > FILE_DETAIL_LIMIT:
+            raise ObservationError("人格文件超过读取上限")
+        snapshot = parse_snapshot(raw.decode("utf-8"))
+        material = snapshot.get("material")
+        mode, groups = _material_library(material, cfg) if material is not None else _legacy_persona_library(snapshot, cfg)
+    except ObservationError:
+        raise
+    except (OSError, KeyError, TypeError, ValueError):
+        raise ObservationError("当前人格暂不可读") from None
+    if group is not None:
+        return {"available": True, "items": groups[group]}
+    return {"available": True, "revision": identity, "mode": mode,
+            "fallback": mode is not None and mode != cfg.persona.expression_mode,
+            "counts": {key: len(items) for key, items in groups.items()}}
 
 
 PAGE_SIZE = 25
@@ -542,6 +707,200 @@ def lab_memory_metadata(store, *, include_titles=False):
         (now - 7 * 86400, now, now, now)).fetchone()
     return {"counts": {layer: store.count_in_layer(layer) for layer in ("active", "warehouse", "longterm")},
             "visible_summary": dict(summary), "items": [dict(row) for row in rows]}
+
+
+def lab_thoughts(store, *, include_titles=False):
+    from . import thought_workspace as thoughts
+    from .autonomy_v2.planning import ActivityPlanning
+
+    items = []
+    closed = []
+    planning = ActivityPlanning(store)
+    for row in thoughts.observable_questions(store, include_closed=True):
+        target = closed if row["status"] in ("closed", "resolved") else items
+        if len(target) >= 100:
+            continue
+        item = {key: row[key] for key in ("id", "version", "status", "origin", "updated_at")}
+        if target is items:
+            item["value_waiting"] = planning.parked(row)
+        if include_titles:
+            item["question"] = row["question"]
+        target.append(item)
+    stances = [{**{key: row[key] for key in ("id", "created_at")},
+                **({"title": row["title"], **_lab_stance_content(row)} if include_titles else {})}
+               for row in thoughts.observable_stances(store)[:50]]
+    return {"items": items, "closed": closed, "stances": stances, "session_epoch": store.meta_get("session_epoch")}
+
+
+def lab_thought_history(store):
+    from .autonomy_v2.contact_wait import ContactWait
+    from .autonomy_v2.models import Scope
+
+    epoch = store.meta_get("session_epoch")
+    scope = Scope(session_epoch=epoch, channel_id="gui")
+    runs = store.conn.execute(
+        """SELECT r.id,r.status,r.reason,r.model_calls,r.steps,r.created_at,r.updated_at,a.activity
+           FROM exploration_runs r LEFT JOIN autonomous_activity_runs a ON a.run_id=r.id
+           WHERE r.epoch=? AND (a.activity IS NULL OR a.activity<>'idle')
+           ORDER BY r.created_at DESC,r.id DESC LIMIT 30""", (epoch,))
+    invitations = store.conn.execute(
+        """SELECT id,version,CASE WHEN state='awaiting_reply' AND expires_at<=? THEN 'expired' ELSE state END AS state,
+                  updated_at,expires_at
+           FROM v2_invitation_attempts WHERE epoch=? ORDER BY updated_at DESC,id DESC LIMIT 50""", (time.time(), epoch))
+    intents = store.conn.execute(
+        """SELECT id,version,state,updated_at,next_eligible_at
+           FROM v2_contact_intents WHERE epoch=? ORDER BY updated_at DESC,id DESC LIMIT 50""", (epoch,))
+    from .thought_workspace import valid_basis
+    contacts = [{k: row[k] for k in ("id", "version", "status", "updated_at")}
+                for row in store.conn.execute(
+                    "SELECT id,version,status,updated_at,basis FROM thought_contacts WHERE epoch=? ORDER BY id DESC LIMIT 50",
+                    (epoch,)) if valid_basis(store, json.loads(row["basis"]))]
+    waits = [{"resume_at": row["resume_at"]} for row in ContactWait(store).rows(scope) if not row["intent_id"]]
+    return {"runs": [dict(r) for r in runs], "invitations": [dict(r) for r in invitations],
+            "intents": [dict(r) for r in intents], "contacts": contacts, "waits": waits}
+
+
+def _lab_stance_content(row):
+    content = row["content"]
+    return {"content": content[:16000], "truncated": len(content) > 16000}
+
+
+def lab_thought_detail(store, *, kind, id, version=None):
+    from . import thought_workspace as thoughts
+
+    identity = _number(id)
+    if kind == "stance" and version is None:
+        row = next((row for row in thoughts.observable_stances(store) if row["id"] == identity), None)
+        if row is not None:
+            return {"available": True, **_lab_stance_content(row)}
+    elif kind == "question" and version is not None:
+        revision = _number(version)
+        row = store.conn.execute("SELECT * FROM thought_questions WHERE id=? AND epoch=? AND version=?",
+                                 (identity, store.meta_get("session_epoch"), revision)).fetchone()
+        if row and row["question"] and thoughts.valid_basis(store, json.loads(row["basis"])):
+            wait = store.conn.execute(
+                "SELECT reason,not_before_at FROM v2_question_waits WHERE question_id=?", (identity,)).fetchone()
+            from . import activity
+            scheduling = activity.assessment(store, row)
+            result = {key: row[key] for key in ("reason", "progress", "next_step")}
+            result["scheduling"] = {key: scheduling[key] for key in ("activity", "importance", "urgency", "due_at", "schedule_reason")}
+            result["remaining_windows"] = activity.remaining_windows(store, row, thoughts.settings(store)["same_material_windows"])
+            if wait:
+                result.update(wait_reason=wait["reason"], wait_until=wait["not_before_at"])
+            return {"available": True, **result}
+    else:
+        raise ObservationError("思想记录参数无效")
+    return {"available": False}
+
+
+def lab_tools(store):
+    from . import capability_registry
+
+    view = context_requests(store, limit="12")
+    return {"catalogue": capability_registry.observation_catalogue(), "requests": [
+        {**{key: request[key] for key in ("request_id", "first_event_at", "finished", "scope", "tool_receipts")},
+         "calls": [{key: call[key] for key in ("call_id", "purpose", "tools")} for call in request["calls"]]}
+        for request in view["requests"]]}
+
+
+def lab_sources(store, *, discovery, cfg):
+    now = time.time()
+    packets = []
+    for row in store.conn.execute(
+            """SELECT id,source_id,created_at,expires_at,revoked FROM source_packets
+               WHERE instr(scope_json,'"gui"')>0 ORDER BY created_at DESC,id DESC LIMIT 40"""):
+        packets.append({"id": row["id"], "platform": row["source_id"].partition(":")[0],
+                        "created_at": row["created_at"], "expires_at": row["expires_at"],
+                        "status": "revoked" if row["revoked"] else "expired" if row["expires_at"] <= now else "available"})
+    insights = []
+    for row in store.conn.execute(
+            """SELECT id,created_at,expires_at,layer,value_tier FROM memories
+               WHERE kind='event' AND lifecycle='memory' AND origin IN ('external','external_derived')
+                 AND instr(scope,'"gui"')>0 AND provenance_status='valid'
+                 AND (expires_at IS NULL OR expires_at>?)
+               ORDER BY created_at DESC,id DESC LIMIT 40""", (now,)):
+        if store.observation_sources(row["id"], scope="gui"):
+            insights.append(dict(row))
+    candidates = [dict(row) for row in store.conn.execute(
+        """SELECT c.id,c.platform,c.created_at,c.expires_at,c.used_at,c.disabled,c.trigger_kind
+           FROM discovery_cards c JOIN source_packets p ON p.id=c.packet_id
+           WHERE c.expires_at>? AND p.expires_at>? AND p.revoked=0 AND instr(p.scope_json,'"gui"')>0
+           ORDER BY c.created_at DESC,c.id DESC LIMIT 100""", (now, now))]
+    review = [{key: row[key] for key in ("memory_id", "value_tier", "compression", "retention_action")}
+              for row in store.learning_preview(cfg, now=now)]
+    return {"packets": packets, "insights": insights, "candidates": candidates, "review": review,
+            "activity": discovery.observation_locked(history=True)}
+
+
+def _lab_source_summary(packet):
+    from urllib.parse import urlsplit
+
+    url = packet.get("url") or ""
+    try:
+        parsed = urlsplit(url)
+        safe_link = parsed.scheme in ("http", "https") and parsed.hostname and not parsed.username and not parsed.password
+    except ValueError:
+        safe_link = False
+    return {"title": (packet.get("title") or "")[:200], "url": url if safe_link else "",
+            "coverage": (packet.get("coverage") or "")[:1600],
+            "uncertainty": (packet.get("uncertainty") or "")[:1600]}
+
+
+def lab_source_detail(store, *, id):
+    # Temporary sources and formally retained evidence have separate views.
+    packet = None if id.startswith("evidence:") else store.get_source_packet(id, scope="gui")
+    if packet is None:
+        return {"available": False}
+    evidence = packet.get("evidence") or ""
+    return {"available": True, **_lab_source_summary(packet), "text": evidence[:16000],
+            "truncated": len(evidence) > 16000,
+            "insight_ids": [item["id"] for item in store.observation_links(id) if item["kind"] == "event"][:20]}
+
+
+def lab_candidate_detail(store, *, id):
+    now = time.time()
+    row = store.conn.execute(
+        """SELECT c.*,i.topic,i.scope_json AS interest_scope FROM discovery_cards c
+           LEFT JOIN discovery_interests i ON i.id=c.interest_id WHERE c.id=? AND c.expires_at>?""",
+        (id, now)).fetchone()
+    packet = store.get_source_packet(row["packet_id"], scope="gui", now=now) if row else None
+    if packet is None:
+        return {"available": False}
+    summary = _lab_source_summary(packet)
+    evidence = packet.get("evidence") or ""
+    summary["uncertainty"] = row["uncertainty"] or summary["uncertainty"]
+    interest = row["topic"] if row["interest_scope"] and "gui" in json.loads(row["interest_scope"]) else ""
+    return {"available": True, **summary, "platform": row["platform"], "summary": row["summary"], "author_view": row["author_view"],
+            "interpretation": row["interpretation"], "question": row["question"],
+            "interest": interest, "text": evidence[:16000], "truncated": len(evidence) > 16000,
+            "insight_ids": [item["id"] for item in store.observation_links(row["packet_id"]) if item["kind"] == "event"][:20]}
+
+
+def lab_learning_detail(store, *, id, cfg):
+    identity = _number(id)
+    for row in store.learning_preview(cfg):
+        if row["memory_id"] == identity:
+            item = store.get_memory(identity)
+            return {"available": True, "title": row["title"], "text": item["content"][:16000],
+                    "truncated": len(item["content"]) > 16000, "reason": row["reason"],
+                    "retention_reason": row["retention_reason"]}
+    return {"available": False}
+
+
+def lab_insight_detail(store, *, id):
+    identity = _number(id)
+    item = store.get_memory(identity)
+    if item is None or item["kind"] != "event":
+        return {"available": False}
+    sources = store.observation_sources(identity, scope="gui")
+    if not sources:
+        return {"available": False}
+    content = item["content"]
+    return {"available": True, "title": item["title"][:200], "text": content[:16000],
+            "truncated": len(content) > 16000,
+            "sources": [{**_lab_source_summary(source), "excerpt": (source.get("evidence") or "")[:4000],
+                         "excerpt_truncated": len(source.get("evidence") or "") > 4000}
+                        for source in sources[:12]]}
 
 
 def lab_memory_available(store, *, id=None):

@@ -1,10 +1,9 @@
-/* 完整上下文弹窗 · 与观测器同一套白色主题。
+/* 本轮缓存注释窗 · 与观测器同一套白色主题。
    只用 inspector.css 的变量（带兜底），保持圆角、发丝线、绿调一致。 */
 .acv-dialog {
-  width: min(1240px, 96vw);
-  height: 92vh;
-  max-height: 96vh;
+  width: min(680px, 96vw);
   max-width: 96vw;
+  max-height: 86vh;
   margin: auto;
   padding: 0;
   border: 1px solid var(--ci-line, #e7eae3);
@@ -17,9 +16,7 @@
   font: 14px/1.6 system-ui, -apple-system, "PingFang SC", sans-serif;
 }
 .acv-dialog[open] { display: flex; flex-direction: column; }
-.acv-dialog.acv-cache-dialog { width: min(680px, 96vw); height: auto; max-height: 86vh; }
 .acv-dialog::backdrop { background: rgba(24, 38, 30, .38); backdrop-filter: blur(1.5px); }
-.ci-settings-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: var(--ci-card, #fff); }
 
 .acv-head {
   display: flex;
@@ -31,7 +28,7 @@
 }
 .acv-head h2 { font-size: 17px; font-weight: 650; letter-spacing: -.01em; margin: 0; color: inherit; }
 
-.acv-dialog button, .acv-dialog select, .acv-dialog input {
+.acv-dialog button {
   font: inherit;
   font-size: 13px;
   color: var(--ci-ink, #1b2a23);
@@ -40,17 +37,11 @@
   border-radius: 8px;
   padding: 6px 10px;
   box-sizing: border-box;
+  cursor: pointer;
+  transition: border-color 140ms cubic-bezier(.23,1,.32,1), background-color 140ms cubic-bezier(.23,1,.32,1);
 }
-.acv-dialog button { cursor: pointer; transition: border-color 140ms cubic-bezier(.23,1,.32,1), background-color 140ms cubic-bezier(.23,1,.32,1); }
 .acv-dialog button:hover:not(:disabled) { border-color: #b9c9bd; background: #f8fbf8; }
-.acv-dialog button:disabled { opacity: .45; cursor: default; }
 .acv-dialog :focus-visible { outline: 2px solid var(--ci-accent, #225942); outline-offset: 2px; }
-
-.acv-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px 18px 6px; }
-.acv-toolbar label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ci-body-ink, #33453c); }
-.acv-toolbar input { flex: 1; min-width: 180px; }
-.acv-toolbar select { max-width: 330px; }
-.acv-search-count { font-size: 12px; color: var(--ci-sub, #64746b); font-variant-numeric: tabular-nums; }
 
 .acv-note {
   font: 12px/1.6 system-ui, sans-serif;
@@ -59,44 +50,17 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
-.acv-note.acv-warning { color: var(--ci-warn, #96602a); }
-
-.acv-layout { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--ci-line, #e7eae3); }
-
-.acv-toc {
-  width: 216px;
-  flex: 0 0 216px;
-  overflow-y: auto;
-  padding: 10px;
-  box-sizing: border-box;
-  background: var(--ci-bg, #fbfbf8);
-  border-right: 1px solid var(--ci-line, #e7eae3);
-  scrollbar-width: thin;
-}
-.acv-toc button {
-  display: block;
-  width: 100%;
-  border: 0;
-  background: transparent;
-  text-align: left;
-  padding: 7px 9px;
-  border-radius: 8px;
-  overflow-wrap: anywhere;
-  font-size: 12px;
-  color: var(--ci-body-ink, #33453c);
-}
-.acv-toc button:hover { background: #eff3ee; }
-
-.acv-body { flex: 1; min-width: 0; overflow: auto; padding: 16px; background: var(--ci-card, #fff); }
+.acv-body { overflow: auto; padding: 14px 18px 18px; background: var(--ci-card, #fff); }
+.acv-body[hidden] { display: none; }
 
 .acv-message {
   margin: 0 0 14px;
   border: 1px solid var(--ci-line, #e7eae3);
   border-radius: 10px;
-  scroll-margin-top: 10px;
   overflow: hidden;
   background: #fff;
 }
+.acv-message:last-child { margin-bottom: 0; }
 .acv-message h3 {
   margin: 0;
   padding: 8px 14px;
@@ -114,51 +78,4 @@
   font: 13px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--ci-body-ink, #33453c);
   background: #fff;
-  max-height: none;
 }
-.acv-message.acv-missing h3 { background: #fdf4e6; color: #855418; }
-.acv-dialog [hidden] { display: none !important; }
-
-@media (max-width: 680px) {
-  .acv-dialog { width: 98vw; max-width: 98vw; height: 96vh; border-radius: 14px; }
-  .acv-layout { flex-direction: column; }
-  .acv-toc {
-    flex: 0 0 auto;
-    width: auto;
-    max-height: 92px;
-    display: flex;
-    overflow: auto;
-    padding: 6px;
-    border-right: 0;
-    border-bottom: 1px solid var(--ci-line, #e7eae3);
-  }
-  .acv-toc button { width: auto; flex: 0 0 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .acv-toolbar { padding: 10px 12px 4px; }
-  .acv-toolbar label, .acv-toolbar select { max-width: 100%; }
-  .acv-note { padding: 6px 12px; }
-  .acv-body { padding: 10px; }
-}
-
-/* 05-21：完整上下文内联挂载（观测页折叠区内，非弹窗）——复用 acv-* 基础类，补齐
-   原 .acv-dialog 前缀下的按钮/框体样式与容器高度 */
-.acv-inline {
-  display: flex; flex-direction: column;
-  height: 520px; max-height: 68vh;
-  border: 1px solid var(--ci-line, #e7eae3); border-radius: 10px;
-  background: var(--ci-card, #fff); overflow: hidden;
-  font: 14px/1.6 system-ui, -apple-system, "PingFang SC", sans-serif;
-  color: var(--ci-ink, #1b2a23);
-}
-.acv-inline button, .acv-inline select, .acv-inline input {
-  font: inherit; font-size: 13px; color: var(--ci-ink, #1b2a23);
-  border: 1px solid var(--ci-line, #e7eae3); background: #fff;
-  border-radius: 8px; padding: 6px 10px; box-sizing: border-box;
-}
-.acv-inline button { cursor: pointer; transition: border-color 140ms cubic-bezier(.23,1,.32,1), background-color 140ms cubic-bezier(.23,1,.32,1); }
-.acv-inline button:hover:not(:disabled) { border-color: #b9c9bd; background: #f8fbf8; }
-.acv-inline button:disabled { opacity: .45; cursor: default; }
-.acv-inline :focus-visible { outline: 2px solid var(--ci-accent, #225942); outline-offset: 2px; }
-.acv-inline .acv-toolbar { padding: 10px 12px 6px; }
-.acv-inline .acv-note { padding: 4px 12px; }
-.acv-inline .acv-layout { border-top: 1px solid var(--ci-line, #e7eae3); }
-.acv-inline .acv-toc { background: var(--ci-bg, #fbfbf8); }

@@ -9,6 +9,8 @@
 <link rel="stylesheet" href="/worker-tasks.css">
 <link rel="stylesheet" href="/thoughts.css">
 <link rel="stylesheet" href="/theme-orbit.css">
+<link rel="stylesheet" href="/diary.css">
+<link rel="stylesheet" href="/workbench.css">
 </head>
 <body>
 <dialog id="action-confirm" class="action-confirm" aria-labelledby="action-confirm-title" aria-describedby="action-confirm-message">
@@ -18,6 +20,13 @@
     <button id="action-confirm-cancel" type="button" class="btn ghost" autofocus>取消</button>
     <button id="action-confirm-ok" type="button" class="btn primary">确认继续</button>
   </div>
+</dialog>
+<dialog id="work-command-dialog" class="work-only" aria-labelledby="work-command-title">
+  <div class="work-command-heading"><h2 id="work-command-title">快捷操作</h2><button id="work-command-close" class="work-icon-button" type="button" aria-label="关闭快捷操作">×</button></div>
+  <label class="sr-only" for="work-command-query">搜索操作或近期消息</label>
+  <input id="work-command-query" type="search" placeholder="搜索操作或近期消息…" autocomplete="off" autofocus>
+  <div id="work-command-results"></div>
+  <p id="work-command-empty" role="status" hidden>没有匹配项</p>
 </dialog>
 <a class="skip-link" href="#input">跳到输入框</a>
 <div id="boot-status" class="boot-status" role="status">正在连接 Alice…</div>
@@ -146,14 +155,22 @@
 
 <div id="app" class="hidden">
   <div class="terminal-bar"><span class="terminal-wordmark">ALICE<span class="terminal-slash"> / </span>WORLD</span><span class="signal-line" aria-hidden="true"></span><span class="terminal-session">永久会话</span><p id="connection-status" class="connection-status" role="status">正在连接</p></div>
+  <header class="work-only work-topbar">
+    <div class="work-identity"><span class="work-mark" aria-hidden="true">a_</span><strong>Alice</strong><span class="work-location">工作台</span></div>
+    <p id="work-connection-status" class="connection-status" role="status">正在连接</p>
+  </header>
   <button id="nav-backdrop" class="nav-backdrop hidden" type="button" aria-label="关闭导航"></button>
   <nav id="app-nav" class="app-nav" aria-label="主导航">
     <div class="brand"><span class="brand-mark" aria-hidden="true">a_</span><div><strong>Alice</strong><span>与你，同一个世界</span></div><button id="nav-close" class="card-x mobile-only" type="button" aria-label="关闭导航">×</button></div>
     <div class="nav-group"><p class="nav-caption">01 / CONNECTION</p>
       <button id="chat-nav" class="nav-item selected" type="button" aria-current="page"><span class="nav-symbol" aria-hidden="true">◌</span>我们的对话<span class="nav-dot" aria-hidden="true"></span></button>
-      <button id="discovery-btn" class="nav-item" type="button" aria-expanded="false" aria-controls="discovery"><span class="nav-symbol" aria-hidden="true">⌕</span>内容发现</button>
       <button id="persona-btn" class="nav-item" type="button" title="查看、导入或替换人格"><span class="nav-symbol" aria-hidden="true">◇</span>人格</button>
     </div>
+    <section class="work-only work-index" aria-labelledby="work-index-title">
+      <div class="work-index-head"><h2 id="work-index-title">对话索引</h2><button id="work-focus-input" class="work-icon-button" type="button" aria-label="写下一条任务" title="写下一条任务">✎</button></div>
+      <div id="work-index-list"></div>
+      <p id="work-index-empty">暂无记录</p>
+    </section>
     <div class="nav-note"><span>alice@world:~</span><pre class="ascii-sigil" aria-hidden="true">       . : .
     . + a l i + .
   : a l i c e a l :
@@ -197,8 +214,8 @@
       </div>
     </div>
     <header>
-      <div class="chat-heading"><button id="nav-toggle" class="card-x mobile-only" type="button" aria-label="打开导航" aria-expanded="false" aria-controls="app-nav">☰</button><span class="chat-avatar" aria-hidden="true">a</span><div><div class="who" id="name">Alice</div><span class="chat-subtitle">conversation / 我们的对话</span></div></div>
-      <div class="chat-header-actions"><details class="memory-summary"><summary>记忆概览</summary><div class="mem" id="memory" title="三层记忆 / 已遗忘 / 技能">尚未读取</div></details></div>
+      <div class="chat-heading"><button id="nav-toggle" class="card-x mobile-only" type="button" aria-label="打开导航" aria-expanded="false" aria-controls="app-nav">☰</button><span class="chat-avatar" aria-hidden="true">a</span><div><div class="who" id="name">Alice</div><span class="chat-subtitle">conversation / 我们的对话</span></div><button id="work-sidebar-toggle" class="work-only work-icon-button" type="button" aria-label="收起对话索引" title="收起对话索引" aria-controls="app-nav" aria-expanded="true"><span class="work-sidebar-icon" aria-hidden="true"></span></button><strong class="work-only work-chat-title">任务对话</strong></div>
+      <div class="chat-header-actions"><button id="work-command-open" class="work-only work-icon-button" type="button" aria-haspopup="dialog" aria-controls="work-command-dialog" aria-keyshortcuts="Control+K Meta+K" aria-label="快捷操作" title="快捷操作 · ⌘ / Ctrl + K"><span class="work-search-icon" aria-hidden="true"></span></button><button id="work-agents-toggle" class="work-only work-icon-button" type="button" aria-controls="work-agents" aria-expanded="false">Agent</button><button id="conversation-mode-open" class="link" type="button" aria-label="当前为日常模式，打开对话模式设置">日常模式</button><details class="memory-summary"><summary>记忆概览</summary><div class="mem" id="memory" title="三层记忆 / 已遗忘 / 技能">尚未读取</div></details></div>
     </header>
     <div class="chat-sync-bar">
       <span id="chat-activity" class="hidden" role="status" aria-live="polite"></span>
@@ -225,14 +242,42 @@
     </div>
     <div class="latest-wrap"><button id="chat-latest" class="btn ghost hidden" type="button">↓ 回到最新消息</button></div>
     <footer>
+      <div class="work-only work-start"><h1>今天要完成什么？</h1></div>
       <div id="composer-worker-reference" class="composer-worker-reference hidden" role="group" aria-label="本条消息引用的协作任务">
         <button id="composer-worker-open" class="composer-worker-open" type="button"><span id="composer-worker-label"></span><span id="composer-worker-status"></span></button>
         <button id="composer-worker-clear" class="card-x" type="button" aria-label="取消任务引用">×</button>
       </div>
-      <div class="composer"><label class="sr-only" for="input">给 Alice 的消息</label><textarea id="input" rows="1" placeholder="把此刻的想法告诉 Alice…" autocomplete="off" aria-describedby="composer-hint composer-worker-label composer-worker-status"></textarea><button id="send" class="btn primary" type="button">发送 <span aria-hidden="true">↑</span></button></div>
-      <div class="composer-foot"><span>alice / 对话继续</span><span id="composer-hint">Enter 发送 · Shift + Enter 换行</span></div>
+      <p id="composer-command-status" class="composer-command-status" role="status"></p>
+      <div class="composer">
+        <div id="composer-commands" class="composer-commands hidden" role="listbox" aria-label="可用命令"></div>
+        <span class="work-only work-composer-glass" aria-hidden="true"></span>
+        <span class="work-only work-composer-rim" aria-hidden="true"></span>
+        <label class="sr-only" for="input">给 Alice 的消息</label>
+        <textarea id="input" rows="1" placeholder="把此刻的想法告诉 Alice…" autocomplete="off" aria-describedby="composer-hint composer-worker-label composer-worker-status"></textarea>
+        <div class="work-only work-composer-tools">
+          <details id="work-model-menu">
+            <summary id="work-model-settings" class="work-icon-button"><span id="work-model-name">模型与推理</span><span class="work-model-caret" aria-hidden="true">⌃</span></summary>
+            <div class="work-model-panel">
+              <label for="work-thinking">思考深度</label>
+              <select id="work-thinking" disabled><option value="on">开启</option><option value="off">关闭</option></select>
+              <button id="work-model-configure" class="work-icon-button" type="button">配置模型</button>
+            </div>
+          </details>
+        </div>
+        <button id="send" class="btn primary" type="button">发送 <span aria-hidden="true">↑</span></button>
+      </div>
+      <div class="composer-foot"><span>alice / 对话继续</span><span id="composer-hint">Enter 发送 · Shift + Enter 换行 · / 命令</span></div>
     </footer>
   </div>
+  <button id="work-agents-backdrop" class="work-only" type="button" tabindex="-1" aria-label="关闭 Agent 面板"></button>
+  <aside id="work-agents" class="work-only" aria-labelledby="work-agents-title">
+    <div class="work-agents-head"><h2 id="work-agents-title">Agent 协作</h2><button id="work-agents-close" class="work-icon-button" type="button" aria-label="关闭 Agent 面板">×</button></div>
+    <div class="work-agent-list">
+      <button class="work-agent" type="button" data-work-agent="dsh-agent" aria-controls="worker-tasks" aria-expanded="false"><span class="work-agent-icon">D</span><span><strong>DSH</strong><small>等待同步</small></span><span class="work-agent-chevron" aria-hidden="true">›</span></button>
+      <button class="work-agent" type="button" data-work-agent="claude-agent" aria-expanded="false"><span class="work-agent-icon">C</span><span><strong>Claude</strong><small>等待同步</small></span><span class="work-agent-chevron" aria-hidden="true">›</span></button>
+    </div>
+    <button id="work-agent-settings" class="work-icon-button" type="button">协作授权</button>
+  </aside>
   <aside id="worker-tasks" class="worker-panel hidden" data-worker="dsh-agent" data-presentation="floating" data-state="unknown" aria-label="DSH 协作会话">
     <div class="worker-workspace">
       <div class="worker-sidebar">
@@ -241,12 +286,13 @@
         </div>
         <section id="workers-list-view" class="worker-list-view" aria-label="会话列表">
           <div class="worker-list-filter" role="group" aria-label="任务范围"><button id="workers-unarchived" type="button" aria-pressed="true">会话</button><button id="workers-archived" type="button" aria-pressed="false">已归档</button></div>
-          <p id="workers-empty" class="worker-empty">还没有协作任务。请在“设置 → DSH”连接并授权任务范围，然后在主聊天告诉 Alice 要做什么。</p>
+          <p id="workers-empty" class="worker-empty">还没有协作任务。请在“对话模式 → Agent 协作”连接并授权 DSH，然后在主聊天告诉 Alice 要做什么。</p>
           <div id="workers-list" class="worker-list"></div><button id="workers-more" class="btn ghost hidden" type="button">加载更早任务</button>
         </section>
       </div>
       <div class="worker-chat-pane">
-        <div id="workers-window-handle" class="worker-head" title="拖动标题栏移动窗口，靠近右侧可固定">
+        <div id="workers-window-handle" class="worker-head">
+          <strong class="work-only work-worker-title">DSH 任务</strong>
           <div class="worker-head-actions"><button id="workers-window-dock" class="btn ghost" type="button">固定右侧</button><button id="workers-close" class="card-x" type="button" aria-label="收起协作会话">×</button></div>
         </div>
         <div id="workers-chat-empty" class="worker-chat-empty"><strong>在左侧选择会话</strong><p>这里会显示 Alice 与 DSH 的公开消息和执行记录。</p></div>
@@ -284,7 +330,6 @@
     <div class="worker-toolbar"><p id="workers-status" class="worker-status" role="status" aria-live="polite">尚未读取连接状态</p><button id="workers-refresh" class="link" type="button">同步记录</button></div>
   </aside>
   <div id="workers-dock-preview" class="worker-dock-preview hidden" aria-hidden="true"><span>松开固定到右侧</span></div>
-  <section id="discovery" class="discovery-panel hidden" aria-labelledby="discovery-title"></section>
   <div class="terminal-foot"><span><b aria-hidden="true">&gt;_</b> 每一句话，都留下一点回声。</span><span class="terminal-foot-right">ALICE / 你的窗口，她的世界</span></div>
 </div>
 
@@ -309,14 +354,27 @@
     </div>
     <nav class="settings-nav" aria-label="设置分区">
       <button type="button" data-settings="general" aria-controls="general-settings model-settings" aria-pressed="true">对话与模型</button>
+      <button type="button" data-settings="mode" aria-controls="conversation-mode-settings" aria-pressed="false">对话模式</button>
       <button type="button" data-settings="appearance" aria-controls="appearance-settings" aria-pressed="false">外观</button>
       <button type="button" data-settings="discovery" aria-controls="discovery-settings" aria-pressed="false">联网搜索</button>
       <button type="button" data-settings="observer" aria-controls="observer-settings" aria-pressed="false">外部观察</button>
+      <button type="button" data-settings="diary" aria-controls="diary-settings" aria-pressed="false">日记本</button>
       <button type="button" data-settings="qq" aria-controls="qq-settings" aria-pressed="false">QQ 连接</button>
-      <button type="button" data-settings="workers" aria-controls="workers-config" aria-pressed="false">DSH</button>
     </nav>
     <div class="modal-body settings-body">
       <section id="thought-settings" class="settings-section hidden" data-settings-section="thoughts" aria-labelledby="thought-title"></section>
+      <section id="diary-settings" class="settings-section hidden" data-settings-section="diary" aria-labelledby="diary-title">
+        <div class="settings-page-head">
+          <h2 id="diary-title" class="panel-title">日记本</h2>
+          <button id="diary-refresh" class="btn ghost" type="button">查看最新</button>
+        </div>
+        <p id="diary-status" class="settings-hint" role="status" aria-atomic="true"></p>
+        <div id="diary-entries"></div>
+        <nav id="diary-pages" class="diary-pages" aria-label="日记分页" hidden>
+          <button id="diary-newer" class="btn ghost" type="button">较新一页</button>
+          <button id="diary-older" class="btn ghost" type="button">较早一页</button>
+        </nav>
+      </section>
       <section id="observer-settings" class="settings-section hidden" data-settings-section="observer" aria-labelledby="lab-pairing-title">
         <div class="settings-page-head"><h2 id="lab-pairing-title" class="panel-title">外部观察</h2></div>
         <section class="settings-group" aria-labelledby="lab-launch-title">
@@ -324,23 +382,20 @@
             <h3 id="lab-launch-title">Alice Lab</h3>
             <button id="lab-open" class="btn ghost" type="button">打开 Alice Lab</button>
           </div>
-          <p class="settings-hint">在独立窗口查看调度、上下文与记忆等记录。</p>
+          <p class="settings-hint">直接查看当前 Alice 的运行记录。</p>
           <p id="lab-open-status" class="settings-result" role="status"></p>
         </section>
-        <form id="lab-pairing-form" class="settings-group" aria-labelledby="lab-grant-title" aria-describedby="lab-grant-hint">
-          <h3 id="lab-grant-title">只读授权</h3>
-          <p id="lab-grant-hint" class="settings-hint">默认只读当前实例的元数据。授权将在 15 分钟后失效，也可提前撤销。</p>
-          <label class="lab-body-choice">
-            <input name="body" type="checkbox">
-            <span>同时允许读取正文，并从新请求开始留存上下文</span>
-          </label>
-          <label id="lab-code-label" class="settings-field" hidden>授权码（只粘贴给本机 Alice Lab）<input id="lab-code" readonly autocomplete="off"></label>
-          <p id="lab-pairing-status" class="settings-result" role="status"></p>
-          <div class="settings-actions">
-            <button id="lab-revoke" class="btn ghost" type="button">撤销授权</button>
-            <button class="btn primary" type="submit">生成观察授权码</button>
+        <details class="settings-group" id="lab-body-options">
+          <summary>正文观察</summary>
+          <div class="lab-body-controls">
+            <p class="settings-hint" id="lab-body-hint">可读取正文，并从新请求开始留存上下文，连接有效期为 15 分钟。</p>
+            <div class="settings-actions">
+              <button id="lab-revoke" class="btn ghost" type="button">结束观察</button>
+              <button id="lab-open-body" class="btn primary" type="button" aria-describedby="lab-body-hint">打开 Lab 并留存正文</button>
+            </div>
+            <p id="lab-body-status" class="settings-result" role="status"></p>
           </div>
-        </form>
+        </details>
       </section>
       <section id="discovery-settings" class="settings-section discovery-settings hidden" data-settings-section="discovery" aria-labelledby="discovery-settings-title">
         <div class="discovery-settings-head settings-page-head"><h2 id="discovery-settings-title" class="panel-title" tabindex="-1">联网搜索</h2><button id="discovery-settings-refresh" class="link" type="button" disabled>同步状态</button></div>
@@ -386,8 +441,23 @@
         </div>
         <div id="desktop-bubble-settings" class="settings-group" hidden><h3>桌面气泡</h3><p class="settings-hint">设置小球入口、消息预览与气泡外观。</p><div class="settings-actions"><button id="desktop-bubble-open" class="btn ghost" type="button">设置桌面气泡…</button></div><p id="desktop-bubble-result" class="settings-result" role="status"></p></div>
       </section>
-      <section id="workers-config" class="settings-section worker-config hidden" data-settings-section="workers" aria-labelledby="workers-settings-title">
-        <div class="worker-settings-head settings-page-head"><h2 id="workers-settings-title" class="panel-title">DSH 连接与授权</h2><button id="workers-settings-refresh" class="link" type="button">同步状态</button></div>
+      <section id="conversation-mode-settings" class="settings-section hidden" data-settings-section="mode" aria-labelledby="conversation-mode-title">
+        <div class="settings-page-head"><h2 id="conversation-mode-title" class="panel-title">对话模式</h2></div>
+        <div class="settings-group">
+          <label class="worker-grant-toggle">
+            <input id="conversation-work-enabled" type="checkbox" role="switch" aria-describedby="conversation-mode-hint" disabled>
+            <span>工作模式</span><span class="worker-grant-track" aria-hidden="true"></span>
+          </label>
+          <p id="conversation-mode-hint" class="settings-hint">日常模式延续自然对话。开启工作模式后，Alice 按任务目标、执行和验收组织回应，并可使用已授权的 Agent。下一轮起生效，共用对话和记忆。</p>
+          <p id="conversation-mode-status" class="settings-result" role="status" aria-atomic="true"></p>
+        </div>
+        <section id="conversation-agents" hidden aria-labelledby="conversation-agents-title">
+          <div class="settings-page-head"><h3 id="conversation-agents-title" class="panel-title">Agent 协作</h3></div>
+          <p class="settings-hint">授权后，可在聊天中请 Alice 派工，并在工作台的 Agent 面板查看任务。</p>
+          <details id="work-dsh" class="settings-group settings-help">
+            <summary>DSH 连接与授权</summary>
+            <section id="workers-config" class="worker-config" aria-labelledby="workers-settings-title">
+        <div class="worker-settings-head settings-page-head"><h4 id="workers-settings-title" class="sr-only">DSH 连接与授权</h4><button id="workers-settings-refresh" class="link" type="button">同步状态</button></div>
         <p id="workers-settings-status" class="worker-status" role="status" aria-live="polite">尚未读取连接状态</p>
         <section class="worker-pairing settings-group" aria-labelledby="workers-pairing-title">
           <div class="worker-config-heading">
@@ -459,6 +529,9 @@
           </div>
           <div class="worker-config-footer"><p id="workers-task-settings-result" class="worker-hint" role="status"></p><div class="settings-actions"><button id="workers-task-settings-save" class="btn ghost" type="submit" disabled>保存同步设置</button></div></div>
         </form>
+            </section>
+          </details>
+        </section>
       </section>
       <section id="qq-settings" class="settings-section qq-settings hidden" data-settings-section="qq" tabindex="-1" aria-labelledby="qq-title">
         <div class="qq-heading settings-page-head"><h2 id="qq-title" class="panel-title">QQ 连接</h2><span id="qq-badge" class="qq-badge">尚未读取</span></div>
@@ -578,6 +651,7 @@
 </div>
 
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+<script src="/diary.js"></script>
 <script src="/lab-pairing.js"></script>
 <script src="/worker-tasks.js"></script>
 <p id="claude-gate-load-error" class="claude-gate-panel" role="alert" hidden>权限面板加载失败，请更新服务后重新载入页面。</p>

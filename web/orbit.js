@@ -6,7 +6,7 @@
  *   1) 主题安装/卸载：MutationObserver 监听 html[data-theme]，install() 建
  *      dock + 页面骨架，uninstall() 按还原表全量还原（注释标记 replaceWith）。
  *   2) 切页时冻结退场页几何，更新 dock、神经球焦点和设置入口自转。
- *   3) 设置使用共用设置窗。内容发现与思想页保有独立入口。
+ *   3) 设置使用共用设置窗。联网搜索与思想使用同一设置入口。
  *   4) 状态镜像：OrbitBG.setState 和对话待确认徽标。
  *
  * 红线自检：#msgs 内部与 revealStates/revealSync DOM 零触碰；零外部依赖；
@@ -274,7 +274,7 @@
 
   /* ---------- 五、页面路由与切页五连（04a §1） ---------- */
 
-  const PAGE_KEYS = ["chat", "discovery", "settings"];
+  const PAGE_KEYS = ["chat", "settings"];
   const pages = {};            // key → 容器元素（install 时填充）
   const pageHooks = [];        // 页级副作用（如 P4 球面引擎的启停）：切页时按最终页名回调
   let currentPage = "chat";
@@ -358,14 +358,13 @@
     const leaving = reduce ? [] : PAGE_KEYS
       .map((key) => [key, pages[key]])
       .filter(([key, el]) => el && key !== name && !el.hidden && el.style.display !== "none");
-    for (const [key, el] of leaving) {
+    for (const [, el] of leaving) {
       freezePage(el);
       el.classList.add("is-leaving");
       later(() => {
         if (token !== pageToken) return;      // 期间又切过页：交由最新那次收尾
         unfreezePage(el);
         el.hidden = true; el.style.display = "none";
-        if (key === "discovery") window.AliceDiscovery?.close(false);
       }, 150);
     }
     for (const key of PAGE_KEYS) {
@@ -396,11 +395,7 @@
     }
     if (window.OrbitBG && typeof window.OrbitBG.setPage === "function") window.OrbitBG.setPage(name);
     window.OrbitBG?.setFocus?.(name);
-    // 分区导航条当前项（discovery 独立页与子页互通）
-    if (name === "discovery") markSectionNav(name);
     for (const hook of pageHooks) hook();
-    if (name === "discovery") window.AliceDiscovery?.open?.(false);
-    else if (!leaving.some(([key]) => key === "discovery")) window.AliceDiscovery?.close(false);
   }
 
   function effectivePage() {
@@ -634,15 +629,14 @@
 
   /* ---- 子页导航条：把设置各分区提升为「独立页」呈现（统一页转场） ----
      从 hub 点进任意分区 → 打开全屏子页 + 顶部导航条；导航条可在各子页间互通。
-     thoughts/discovery 已有独立页走 route；其余复用 settings-modal 但以 page 形态呈现。
+     各分区复用 settings-modal 并以 page 形态呈现。
      不搬移任何 section DOM、不碰各模块 setVisible 契约。 */
   const SECTION_NAV = [
-    ["general", "对话与模型"], ["appearance", "外观"], ["discovery", "联网搜索"],
-    ["observer", "外部观察"], ["qq", "QQ 连接"], ["workers", "DSH 授权"],
-    ["claude", "Claude 授权"], ["thoughts", "思想与探索"],
+    ["general", "对话与模型"], ["mode", "对话模式"], ["appearance", "外观"], ["discovery", "联网搜索"],
+    ["observer", "外部观察"], ["diary", "日记本"], ["qq", "QQ 连接"], ["thoughts", "思想与探索"],
   ];
-  let sectionNavEls = [];              // 所有已插入的分区导航条实例（modal / P2 / P3 各一条）
-  let suppressReturnOnClose = false;   // 从子页跳到 thoughts/discovery 时，关 modal 不回 hub
+  let sectionNavEls = [];              // 所有已插入的分区导航条实例
+  let suppressReturnOnClose = false;   // 切换主页面时，关闭子页不回 hub
   let suppressRoute = false;           // openSectionPage 内部调原生 openSettings 时放行，防递归
   let currentSubKey = "general";       // 划页手势：当前子页分区（openSectionPage 写入）
   let subpageSwipeReset = null;        // 划页手势的中止入口（modal 被外部关闭时清中间态）
@@ -896,48 +890,6 @@
     if (chat) { app.insertBefore(main, chat); moveNode(chat, main); }
     pages.chat = main;
 
-    // P2：#orbit-page-discovery；#discovery 整容器搬入 + 容器级包装（02b）
-    const discovery = $("discovery");
-    const p2 = document.createElement("section");
-    p2.id = "orbit-page-discovery";
-    p2.className = "orbit-page";
-    p2.setAttribute("data-density", "wide");
-    app.insertBefore(p2, app.querySelector(".terminal-foot") || null);
-    undos.push(() => p2.remove());
-    // 分区导航条（页级跨子页跳转）：内容发现页顶部也挂同一条，可直达其余设置子页
-    registerNav(p2.appendChild(createSectionNav()));
-    // 05 轮次 12 追记：P2 ×（discovery.js goChat 会切回房间视图并聚焦输入框）——orbit 下
-    // 捕获段拦截改道，关闭必回设置页；其余按钮（含 #discovery-go-chat「回到对话」）不受影响
-    wire(p2, "click", (event) => {
-      if (event.target.closest("#discovery-close")) {
-        event.stopPropagation();
-        returnToSettings();
-      }
-    }, true);
-    const dclose = $("discovery-close");
-    if (dclose) { subAttr(dclose, "aria-label", "关闭内容发现页，回到设置"); subAttr(dclose, "data-tip", "关闭"); }
-    if (discovery) {
-      moveNode(discovery, p2);
-      const body = document.createElement("div");
-      body.className = "orbit-body";
-      const side = document.createElement("div");
-      side.className = "orbit-body-side";
-      const mainCol = document.createElement("div");
-      mainCol.className = "orbit-body-main";
-      body.append(side, mainCol);
-      discovery.querySelector(".discovery-grid").appendChild(body);
-      undos.push(() => body.remove());
-      const learning = $("discovery-learning-preview");
-      const activity = discovery.querySelector(".discovery-task");
-      subClass(learning, "orbit-drawer");
-      subClass(activity, "orbit-drawer");
-      moveNode(discovery.querySelector(".discovery-overview"), side);
-      moveNode(learning, side);
-      moveNode(activity, side);
-      moveNode(discovery.querySelector(".discovery-results"), mainCol);
-    }
-    pages.discovery = p2;
-
     // P4：#orbit-page-settings hub（02c §一：新建，无现有节点搬入）
     // （2026-11-21 用户裁定：思想与探索不再是独立页——#thought-settings 留在
     //   settings-body，与其他分区同样经 openSectionPage/全息环打开，P3 页与
@@ -961,12 +913,12 @@
     grid.className = "orbit-hub-grid";
     const HUB = [
       ["general", "对话与模型", "chat"],
+      ["mode", "对话模式", "layers"],
       ["appearance", "外观", "palette"],
       ["discovery", "联网搜索", "search"],
       ["observer", "外部观察", "layers"],
+      ["diary", "日记本", "book"],
       ["qq", "QQ 连接", "qq"],
-      ["workers", "DSH 授权", "dsh"],
-      ["claude", "Claude 授权", "claude"],
       ["thoughts", "思想与探索", "stars"],
     ];
     for (const [key, name, icon] of HUB) {
@@ -982,12 +934,10 @@
       grid.appendChild(b);
     }
 
-    // 三站 dock 以设置页访问内容发现与人格。
+    // 人格保留单独入口。
     const EXTRA = [
-      ["内容发现", "search", () => openSectionPage("discovery")],   // 2026-11-21：与其他分区统一，开环不再跳独立页
       ["人格", "diamond", () => { const t = $("persona-btn"); if (t) t.click(); }],
     ];
-    window.OrbitRoute = route;               // 环内深链接（如发现屏 → P2 完整页）复用同一路由
     for (const [name, icon, onOpen] of EXTRA) {
       const b = document.createElement("button");
       b.type = "button";
@@ -1133,7 +1083,7 @@
     // OB 期间 #app hidden ↔ 路由回 onboarding
     const appEl = $("app");
     spy(appEl, { attributes: true, attributeFilter: ["class"] }, () => route(currentPage));
-    wire($("chat-nav"), "click", () => route("chat"), true);
+    wire($("chat-nav"), "click", () => { closeSubpageForRoute(); route("chat"); }, true);
   }
 
   /* ---------- 十二、运行时文案改写（还原表逐项登记） ---------- */
@@ -1163,7 +1113,7 @@
     const workersEmpty = $("workers-empty");
     if (workersEmpty) {
       const SUBS = {
-        session: "先在 设置 → DSH 授权，再在对话里告诉 Alice 要做什么。",
+        session: "先在「对话模式 → Agent 协作」授权 DSH，再在对话里告诉 Alice 要做什么。",
         archived: "暂无已归档任务，归档后在会话列表查看。",
       };
       let lastApplied = "";
@@ -1176,7 +1126,7 @@
       };
       applyEmpty();
       spy(workersEmpty, { childList: true, characterData: true, subtree: true }, applyEmpty);
-      undos.push(() => { try { workersEmpty.textContent = "还没有协作任务。请在“设置 → DSH”连接并授权任务范围，然后在主聊天告诉 Alice 要做什么。"; } catch (_) {} });
+      undos.push(() => { try { workersEmpty.textContent = "还没有协作任务。请在“对话模式 → Agent 协作”连接并授权 DSH，然后在主聊天告诉 Alice 要做什么。"; } catch (_) {} });
     }
     // 还原表 #15：rows=0 时隐藏 #workers-chat-empty（甲-19）
     const list = $("workers-list"), chatEmpty = $("workers-chat-empty");
@@ -1247,7 +1197,7 @@
   function install() {
     if (installed) return;
     installed = true;
-    currentPage = $("app").classList.contains("discovering") ? "discovery" : "chat";
+    currentPage = "chat";
     // 防叠加：异常中断的历史残留（半拆状态）先清掉再建。
     for (const stale of document.querySelectorAll("#orbit-dock, #orbit-main, .orbit-page, .orbit-tip"))
       stale.remove();
@@ -1269,7 +1219,6 @@
   function uninstall() {
     if (!installed) return;
     installed = false;
-    if (document.body.dataset.orbitPage !== "discovery") window.AliceDiscovery?.close(false);
     for (const cancel of effects) cancel();
     cancelPageEntry = cancelDockWidth = null;
     stopDockFollow();
@@ -1326,7 +1275,7 @@
  * 1) P2 使用现有入口打开联网搜索设置；设置与兴趣表单由共用设置窗承载。
  * 2) M1 人格窗 foot「更多」收纳（.orbit-foot-more）未实施——#modal 按钮区为
  *    app.js 动态重建，防交叉写入需独立 observer 编排，登记后补。
- * 3) 「外部观察」打开共用设置窗的 Lab 授权页。完整观测由 Lab 承载。
+ * 3) 「外部观察」打开共用设置窗的 Lab 入口。完整观测由 Lab 承载。
  * 4) S7 悬停卡 12 秒收回计时（03c 5.5）未实施——worker-tasks.js 是否已有
  *    等价驻留逻辑转 06 核对后再定归属。
  * ========================================================================= */

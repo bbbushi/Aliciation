@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import threading
@@ -25,12 +26,16 @@ def _unique_object(pairs):
 
 
 class DesktopHost:
-    def __init__(self, reader, writer, nonce: str, *, lab_session=False):
+    def __init__(self, reader, writer, nonce: str, *, lab_session=False, dev_session=False):
         if not re.fullmatch(r"[0-9a-f]{32}", nonce):
             raise ValueError("desktop launch identity missing")
         self.reader, self.writer = reader, writer
         self.nonce = nonce
         self.lab_session = lab_session
+        self.dev_session = dev_session
+        self.backend_watch = None
+        self.request_dev_restart = None
+        self.dev_reopen = False
         self.instance_id = uuid.uuid4().hex
         self._lock = threading.Lock()
         self._state = "starting"
@@ -82,14 +87,14 @@ class DesktopHost:
                     raw = self.reader.readline(MAX_FRAME + 1)
                 except OSError:
                     # 独立启动 §5：控制管道断开只代表客户端离开，普通宿主留存至
-                    # 显式停止；Lab 实验宿主仍是短命实例，随管道消亡避免泄漏。
-                    if not self._stop.is_set() and self.lab_session:
+                    # 显式停止；实验宿主和本地热更新宿主只为当前窗口会话服务。
+                    if not self._stop.is_set() and (self.lab_session or self.dev_session):
                         shutdown(lost=True)
                     return
                 if self._stop.is_set():
                     return
                 if not raw:
-                    if self.lab_session:
+                    if self.lab_session or self.dev_session:
                         shutdown(lost=True)
                     return
                 try:
@@ -161,6 +166,17 @@ class DesktopHost:
         self._reader_thread = threading.Thread(target=own_reader, name="alice-desktop-control", daemon=True)
         self._reader_thread.start()
 
+        if self.backend_watch is not None:
+            def request_dev_restart(*, reopen=False):
+                if (reopen and not self.dev_reopen) or self._state != "ready" or not gate.begin():
+                    return False
+                self.exit_reason = "dev_reopen" if reopen else "dev_reload"
+                self.extract_on_exit = False
+                threading.Thread(target=shutdown, kwargs={"reserved": True}, daemon=True).start()
+                return True
+
+            self.request_dev_restart = request_dev_restart
+
     def _lab_request(self, service, operation, frame):
         from .channels import ChannelError
         from .lab_observation import read
@@ -199,6 +215,8 @@ class DesktopHost:
                     args["action_id"] = frame["request_id"]
                 return {"status": "ok", "result": service.evaluations(action, dataset_id=params.get("dataset_id"), **args)}
             action = frame["action"]
+            if action == "thought_action" and set(params) == {"action", "params"}:
+                return service.lab_thought_action(params["action"], params["params"])
             if not isinstance(action, str) or action not in {
                     "awake", "sleep", "run", "pause", "end_rest", "capture", "review", "search_quota", "question"}:
                 return {"status": "unsupported"}
@@ -284,8 +302,17 @@ def main(*, port: int = 0, config_path=None, lab_session=False) -> int:
         # Do not let a daemon thread hold sys.stdin's buffered lock during
         # interpreter finalization. The input owner closes this duplicate only.
         control_input = os.fdopen(os.dup(sys.stdin.fileno()), "rb", buffering=0)
+        checkout = os.environ.pop("ALICE_DESKTOP_DEV_CHECKOUT", "")
+        can_reopen = os.environ.pop("ALICE_DESKTOP_DEV_REOPEN", "") == "1"
         host = DesktopHost(control_input, protocol_output, os.environ.get("ALICE_DESKTOP_NONCE", ""),
-                           lab_session=lab_session)
+                           lab_session=lab_session, dev_session=bool(checkout and not lab_session))
+        from .dev_web import DevWeb
+        dev_web = DevWeb(checkout) if checkout and not lab_session else None
+        if (dev_web is not None and not getattr(sys, "frozen", False)
+                and dev_web.root.parent == Path(__file__).resolve().parent.parent):
+            from .dev_backend import BackendWatch
+            host.backend_watch = BackendWatch(dev_web.root.parent / "alice")
+            host.dev_reopen = can_reopen
         from .instance_lock import ProfileLease
         from .runtime_paths import user_root
         from . import profile_maintenance as maintenance
@@ -296,7 +323,7 @@ def main(*, port: int = 0, config_path=None, lab_session=False) -> int:
             host.emit(event="maintenance_required", maintenance=maintenance.status(user_root()))
             return 0
         from .server import run
-        run(port=port, open_browser=False, config_path=config_path, host_control=host)
+        run(port=port, open_browser=False, config_path=config_path, host_control=host, dev_web=dev_web)
         return 0
     except BaseException as exc:
         print(f"桌面后端启动失败：{type(exc).__name__}", file=sys.stderr)

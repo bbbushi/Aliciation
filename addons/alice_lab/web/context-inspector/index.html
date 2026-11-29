@@ -15,52 +15,54 @@
     <p id="ci-status" class="ci-status" role="status">正在读取观测状态…</p>
   </div>
   <div id="ci-requestbar" class="ci-requestbar"></div>
+  <div id="ci-callbar" class="ci-callbar" role="group" aria-label="本次请求的模型调用" hidden></div>
 </header>
 <main class="ci-dash">
-  <section id="ci-kpis" class="ci-kpis"></section>
+  <section class="ci-doc" aria-labelledby="ci-doc-summary">
+    <div id="ci-doc-head" class="ci-doc-bar">
+      <h2 id="ci-doc-summary" class="ci-doc-summary">选择一次调用</h2>
+      <div class="ci-doc-actions">
+        <button id="ci-expand" class="ci-btn" type="button" disabled>全部展开</button>
+        <button id="ci-collapse" class="ci-btn" type="button" disabled>全部收起</button>
+        <label class="ci-search">
+          <span class="ci-sr">搜索本次输入</span>
+          <input id="ci-search" type="search" placeholder="搜索正文、标签或参数…" autocomplete="off">
+        </label>
+        <span id="ci-search-count" class="ci-search-count" role="status"></span>
+        <button id="ci-copy" class="ci-btn" type="button" disabled title="复制已留存的原始输入结构">复制上下文</button>
+      </div>
+    </div>
+    <p id="ci-doc-note" class="ci-doc-note" role="status"></p>
+    <div id="ci-doc" class="ci-doc-body"></div>
+  </section>
+  <section id="ci-facts" class="ci-facts" aria-label="调用概况"></section>
   <div class="ci-row2">
     <section class="ci-card">
-      <h2>当前调用组成</h2>
-      <p class="ci-hint">应用提交给模型客户端的参数投影；按字符估算占比着色，估算与供应商 usage 分列。</p>
-      <div id="ci-composition" class="ci-card-body"><p class="ci-hint">选择一次调用。</p></div>
+      <h2>正文组成</h2>
+      <p class="ci-hint">按模型读取顺序铺开，颜色即左侧标签的类别色；点一段跳到稿面对应位置。</p>
+      <div id="ci-composition" class="ci-card-body"></div>
     </section>
     <section class="ci-card">
       <div class="ci-card-head">
         <h2>调用趋势</h2>
-        <span class="ci-modes"><button id="ci-mode-total" class="ci-mode active" type="button">Total</button><button id="ci-mode-delta" class="ci-mode" type="button">Delta</button></span>
+        <span class="ci-modes">
+          <button data-trend-mode="usage" class="ci-mode active" type="button" aria-pressed="true">Token 消耗</button>
+          <button data-trend-mode="total" class="ci-mode" type="button" aria-pressed="false">正文总量</button>
+          <button data-trend-mode="delta" class="ci-mode" type="button" aria-pressed="false">正文变化</button>
+        </span>
       </div>
       <p class="ci-hint">每个模型请求一根柱；点柱切换当前调用。</p>
       <div id="ci-trend" class="ci-card-body"><p class="ci-hint">先选择请求。</p></div>
     </section>
   </div>
-  <details class="ci-card ci-fold">
+  <details class="ci-card ci-fold" id="ci-trace-fold">
     <summary>
-      <h2 class="ci-fold-title">DNA · 模型读取顺序</h2>
-      <span class="ci-fold-meta" id="ci-dna-meta">选择一次调用</span>
-    </summary>
-    <div class="ci-fold-body">
-      <p class="ci-hint">按模型读取顺序逐项平铺；位置编号、类别与开销一目了然。正文需开启正文采集后才留存。</p>
-      <div id="ci-dna" class="ci-card-body"><p class="ci-hint">选择一次调用。</p></div>
-    </div>
-  </details>
-  <details class="ci-card ci-fold">
-    <summary>
-      <h2 class="ci-fold-title">上下文浏览器</h2>
+      <h2 class="ci-fold-title">装配与选择决策</h2>
       <span class="ci-fold-meta" id="ci-browser-meta">选择请求</span>
     </summary>
     <div class="ci-fold-body">
-      <p class="ci-hint">按类别展开装配块与选择决策；未进入当前调用的材料如实标注。</p>
-      <div id="ci-browser" class="ci-card-body"><p class="ci-hint">选择一次调用。</p></div>
-    </div>
-  </details>
-  <details class="ci-card ci-fold" id="ci-full-fold">
-    <summary>
-      <h2 class="ci-fold-title">完整上下文</h2>
-      <span class="ci-fold-meta" id="ci-full-meta">按真实消息顺序通读</span>
-    </summary>
-    <div class="ci-fold-body">
-      <p class="ci-hint">按真实消息顺序平铺正文、工具调用字段、SDK 工具定义与模型参数；支持搜索、目录跳转与整段复制。展开即读取当前选中的调用。</p>
-      <div id="ci-full-reader"><p class="ci-hint">选择一次请求后展开本节。</p></div>
+      <p class="ci-hint">本次请求登记的全部装配块与取舍记录；没进入当前调用的材料如实标注。</p>
+      <div id="ci-browser" class="ci-card-body"></div>
     </div>
   </details>
 </main>

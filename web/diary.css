@@ -1,0 +1,14 @@
+#diary-entries, .diary-pages { max-inline-size: 44rem; }
+#settings-modal #diary-status[data-error] { color: var(--danger); }
+.diary-entry { padding-block: 1.15rem 1.4rem; border-bottom: 1px solid var(--line); }
+.diary-entry:first-child { border-top: 1px solid var(--line); }
+.diary-entry h3 { margin: 0 0 .55rem; color: var(--muted); font: 600 .88rem/1.6 var(--mono); }
+.diary-entry p {
+  margin: 0;
+  font-size: 1.025rem;
+  line-height: 1.95;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.diary-pages { display: flex; justify-content: space-between; gap: .75rem; }

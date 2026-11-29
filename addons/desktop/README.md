@@ -57,6 +57,20 @@ addons/desktop/packaging/.venv/bin/python addons/desktop/packaging/build_macos.p
 
 开发启动器会先寻找系统 cargo，再寻找本项目已忽略的 `.toolchain/native/bin/`，最后兼容旧的 `/private/tmp/alice-desktop-toolchain/`。当前本地工具链放在 `.toolchain/`，官方 Rust 组件及 `Cargo.lock` 固定的依赖均核验下载摘要；Cargo 使用本地目录源，避免临时缓存清理后重复恢复。`Cargo.lock` 锁定依赖，使用 `--locked` 构建。
 
+### 本地热更新
+
+要让本机 Alice.app 在正常双击启动时检测仓库，构建并安装一次绑定当前仓库的包：
+
+```sh
+addons/desktop/packaging/.venv/bin/python addons/desktop/packaging/build_macos.py --watch-checkout
+```
+
+先用旧窗口的「数据与更新 → 停止 Alice」收尾，再从生成的 DMG 安装。之后直接双击 Alice，仍沿用桌面档案。绑定路径保存在该安装包内，程序会用这个 checkout 的前端和 `.venv/bin/python` 启动后端。它也支持在 Git worktree 中构建。移动仓库后需用新路径重新构建本机包。
+
+窗口显示时约每 5 秒检查 `web/` 和 `alice/` 下的 Python 文件。点击「↻ 更新可用」后，Alice 会检查 Python 语法，等待在途请求完成，然后退出并自动重开，直接载入本地新代码。如果主窗口或聊天气泡还有草稿或打开的弹窗，会提示先处理。Rust 和包内桌面窗口资源需要重新构建。
+
+绑定仓库的包只供本机使用，回执位于 `build/latest-local-checkout.json`。普通打包不嵌入仓库路径，可继续作为发布包。仓库开发时也可临时用 `.venv/bin/python addons/desktop/dev.py --hot` 验证同一套更新流程。
+
 主导航“设置”下面的电源图标用于退出；应用内确认后等待后端收尾及进程结束，再关闭桌面窗口。取消确认继续使用。旧“设置 → 服务 → 关闭服务”入口已移除。收尾失败仍保留警告窗口供核对。
 
 ## 当前交付边界

@@ -46,6 +46,11 @@ def executor(command):
     return unit["internal"]["executor"] if unit is not None else None
 
 
+def observation_catalogue():
+    return [{"command": name, "summary": unit["summary"], "group": unit["internal"]["executor"]}
+            for name, unit in _UNITS.items()]
+
+
 def metadata(tools=()):
     public = json.dumps(tools, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return {"version": VERSION, "definition_sha256": SHA256,
@@ -54,12 +59,13 @@ def metadata(tools=()):
             "commands": [t["function"]["name"] for t in tools]}
 
 
-def catalogue(tools):
+def catalogue(tools, *, mode=None):
     """Active commands carry their summary/schema in SDK tools, once only."""
     active = {t["function"]["name"] for t in tools}
     body = {"version": VERSION, "available": sorted(active),
             "not_exposed": [{"command": name, "summary": unit["summary"]}
-                            for name, unit in _UNITS.items() if name not in active]}
+                            for name, unit in _UNITS.items() if name not in active
+                            and (mode is None or unit["internal"].get("conversation_mode", mode) == mode)]}
     return "## 能力注册表\n" + json.dumps(body, ensure_ascii=False, separators=(",", ":"))
 
 

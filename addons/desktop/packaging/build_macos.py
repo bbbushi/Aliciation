@@ -165,6 +165,8 @@ def inspect_app(app, info):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--watch-checkout", action="store_true",
+                        help="生成绑定当前仓库的本机 Alice.app，双击后自动检测前后端改动")
     parser.add_argument("--freeze-chat-ui-at-head", action="store_true",
                         help="冻结 HEAD 的 web/app.js，排除另一棒未提交的聊天界面修改；保留其原工作文件")
     parser.add_argument("--freeze-main-ui-from-build",
@@ -178,6 +180,8 @@ def main():
     expected_env = PACKAGING / ".venv"
     if Path(sys.prefix).resolve() != expected_env.resolve():
         raise SystemExit(f"Use {expected_env}/bin/python")
+    if args.watch_checkout and not (ROOT / ".venv/bin/python").is_file():
+        raise SystemExit("本地仓库热更新需要仓库里的 .venv/bin/python")
     # Refuse drift instead of silently resolving newer build/runtime versions.
     for line in LOCK.read_text().splitlines():
         if not line or line.startswith("#"):
@@ -229,12 +233,14 @@ def main():
     dirty = bool(capture("git", "status", "--porcelain"))
     now = dt.datetime.now(dt.timezone.utc)
     build_id = now.strftime("%Y%m%dT%H%M%SZ") + "-" + revision[:8] + ("-dirty" if dirty else "")
+    if args.watch_checkout:
+        build_id += "-checkout"
     release = BUILD / "releases" / build_id
     release.mkdir(parents=True, exist_ok=False)
     minimum = max(11, int(str(sysconfig.get_config_var("MACOSX_DEPLOYMENT_TARGET")).split(".")[0]))
     info = {"schema": 1, "build_id": build_id, "version": config["version"],
             "application_id": config["identifier"], "target": "darwin-aarch64",
-            "update_channel": "desktop-dev",
+            "update_channel": "local-checkout" if args.watch_checkout else "desktop-dev",
             "updater_pubkey_sha256": hashlib.sha256((PACKAGING / "updater.pub").read_text().strip().encode()).hexdigest(),
             "source_revision": revision, "source_dirty": dirty, "channel": "local-development",
             "platform": "macos-arm64", "minimum_macos": f"{minimum}.0", "python": platform.python_version(),
@@ -283,6 +289,8 @@ def main():
     (content / "PkgInfo").write_bytes(b"APPL????")
     write_json(content / "Resources/build-info.json", info)
     write_json(content / "Resources/release.json", info)
+    if args.watch_checkout:
+        write_json(content / "Resources/local-checkout.json", {"path": str(ROOT.resolve())})
     licenses(content / "Resources/ThirdPartyNotices")
     binaries = inspect_app(app, info)
     run("/usr/bin/plutil", "-lint", content / "Info.plist")
@@ -297,9 +305,12 @@ def main():
     # Hard links avoid copying a second full bundle; hdiutil only reads this tree.
     shutil.copytree(app, image_root / "Alice.app", symlinks=True, copy_function=os.link)
     (image_root / "Applications").symlink_to("/Applications")
+    checkout_note = ("双击 Alice 后自动检测绑定仓库的源码改动。本机专用，请勿分发。\n"
+                     if args.watch_checkout else "已内置 Python 和运行依赖。\n")
     (image_root / "安装说明.txt").write_text(
         "将 Alice 拖入 Applications（应用程序）后打开。\n"
-        f"本包适用于 Apple Silicon，macOS {minimum} 及以上，已内置 Python 和运行依赖。\n"
+        f"本包适用于 Apple Silicon，macOS {minimum} 及以上。\n"
+        f"{checkout_note}"
         "首次配置模型 API；已有桌面原型沿用本机数据。覆盖安装前请先退出 Alice。\n"
         "这是本机开发包，采用临时签名，尚未取得 Apple Developer ID 签名或公证。\n"
         "数据保存在 ~/Library/Application Support/Alice/，删除应用不会删除数据。\n"
@@ -309,7 +320,8 @@ def main():
         "-format", "UDZO", "-ov", dmg)
     run("/usr/bin/hdiutil", "verify", dmg)
     (release / "SHA256SUMS.txt").write_text(f"{sha(dmg)}  {dmg.name}\n", encoding="utf-8")
-    write_json(BUILD / "latest-release.json", {"build_id": build_id, "app": str(app), "dmg": str(dmg),
+    latest = "latest-local-checkout.json" if args.watch_checkout else "latest-release.json"
+    write_json(BUILD / latest, {"build_id": build_id, "app": str(app), "dmg": str(dmg),
                                                 "report": str(release / "build-report.json")})
     print(f"App: {app}\nDMG: {dmg}\nHuman acceptance: pending", flush=True)
 

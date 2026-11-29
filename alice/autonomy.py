@@ -9,6 +9,7 @@ from itertools import count
 
 from . import thought_workspace as thoughts
 from . import activity, autonomy_policy
+from . import sleep_diary
 from .background_runtime import day, reserve_model
 from .channels import ChannelError
 
@@ -85,6 +86,7 @@ class AutonomyCoordinator:
                 "THEN 'unknown' ELSE 'paused' END,reason='process_interrupted',updated_at=? WHERE status='running'", (time.time(),))
             store.conn.execute("UPDATE thought_contacts SET status='pending_next_chat',updated_at=? WHERE status='incorporating'", (time.time(),))
             activity.normalize_legacy_idle(store)
+            sleep_diary.observe(store, thoughts.settings(store), startup=True)
         self.epoch = store.meta_get("session_epoch")
 
     def start(self):
@@ -121,7 +123,7 @@ class AutonomyCoordinator:
                         if table == "thought_questions":
                             store.conn.execute("DELETE FROM thought_agenda WHERE question_id=?", (row["id"],))
 
-    def access(self, action="status", payload=None):
+    def access(self, action="status", payload=None, *, snapshot=True):
         service = self.service
         if not service._lock.acquire(blocking=False):
             raise ChannelError(503, "busy", "Alice忙碌，稍后刷新思想与探索")
@@ -262,7 +264,7 @@ class AutonomyCoordinator:
                     return self._detail(payload)
                 else:
                     raise ValueError("未知思想操作")
-            return self._snapshot()
+            return self._snapshot() if snapshot else {"status": "accepted"}
         finally:
             service._lock.release()
 
@@ -304,8 +306,7 @@ class AutonomyCoordinator:
         from .autonomy_v2.contact_wait import ContactWait
         store = self.service.store
         questions = [{**thoughts.public_question(r), 'value_waiting': ActivityPlanning(store).parked(r)}
-                     for r in thoughts.question_rows(store, include_closed=True)
-                     if r["question"] and thoughts.valid_basis(store, json.loads(r["basis"]))][:100]
+                     for r in thoughts.observable_questions(store, include_closed=True)][:100]
         contacts = [{k: r[k] for k in ("id", "version", "question_id", "motive", "message", "mode", "status", "turn_id", "expires_at")}
                     for r in store.conn.execute("SELECT * FROM thought_contacts WHERE epoch=? ORDER BY id DESC LIMIT 50", (self.epoch,))
                     if thoughts.valid_basis(store, json.loads(r["basis"]))]
@@ -319,7 +320,7 @@ class AutonomyCoordinator:
         events = [dict(r) for r in store.conn.execute("SELECT id,kind,object_id,detail,created_at FROM thought_events "
                   "WHERE epoch=? ORDER BY id DESC LIMIT 60", (self.epoch,))]
         stances = [{"id": r["id"], "title": r["title"], "created_at": r["created_at"]}
-                   for r in thoughts.current_stance_rows(store, store.memory_rows(purpose="observer", scope="gui", kind="stance"))][:50]
+                   for r in thoughts.observable_stances(store)][:50]
         usage = store.conn.execute("SELECT models FROM background_usage WHERE day=?", (day(),)).fetchone()
         config = thoughts.settings(store)
         lifecycle = activity.lifecycle(config)
@@ -361,31 +362,16 @@ class AutonomyCoordinator:
         from .autonomy_v2.models import Scope
         stack = build(store=store)
         scope = Scope(session_epoch=self.epoch, channel_id="gui")
-        stale_intents = set()
-        for intent in intents:
-            stored_intent = stack.invitations.repository.get_intent(scope, intent["id"])
-            try:
-                stack.invitations.host.validate_intent_material(stored_intent)
-            except ValueError:
-                intent["topic"] = "话题材料已失效"
-                stale_intents.add(intent["id"])
-            if intent["state"] == "active":
-                intent["blockers"] = stack.invitations.delivery_blockers(scope, stored_intent)
-            try:
-                stack.invitations.host.validate_intent(scope, stored_intent)
-            except ValueError:
-                intent["reason"] = "意图已结束或资料已变化，原理由不再展示"
-        topics_by_id = {intent["id"]: intent["topic"] for intent in intents}
+        intent_views = {intent["id"]: self._intent_view(stack, scope, intent) for intent in intents}
         for invitation in invitations:
-            invitation["topic"] = topics_by_id.get(invitation["intent_id"], "")
-            if invitation["intent_id"] in stale_intents:
-                invitation["invitation_text"] = ""
-                if invitation["state"] in {"prepared", "awaiting_reply", "accepted", "deferred"}:
-                    invitation.update(state="withdrawn", deferred_reason="source_changed")
-            if invitation["state"] == "prepared":
-                intent = stack.invitations.repository.get_intent(scope, invitation["intent_id"])
-                invitation["blockers"] = stack.invitations.delivery_blockers(scope, intent,
-                    attempt_id=invitation["id"])
+            intent_view = intent_views.get(invitation["intent_id"])
+            if intent_view is None:
+                intent_row = store.conn.execute(
+                    "SELECT * FROM v2_contact_intents WHERE id=? AND epoch=?", (invitation["intent_id"], self.epoch)
+                ).fetchone()
+                if intent_row:
+                    intent_view = self._intent_view(stack, scope, dict(intent_row))
+            self._invitation_view(stack, scope, invitation, intent_view)
         decisions = [stack.communication.get_for_run(self.epoch, r[0]) for r in store.conn.execute(
             "SELECT run_id FROM v2_contact_decisions WHERE epoch=? ORDER BY created_at DESC LIMIT 50", (self.epoch,))]
         for run in runs:
@@ -394,7 +380,7 @@ class AutonomyCoordinator:
         return {"status": "ok", "session_epoch": self.epoch,
                 "revision": int(store.meta_get("autonomy_revision") or 0), "settings": config,
                 "settings_archived": store.meta_get("autonomy_settings") is not None,
-                "lifecycle": lifecycle, "scheduler": scheduler,
+                "lifecycle": lifecycle, "scheduler": scheduler, "sleep_diary": sleep_diary.state(store),
                 "questions": questions, "stances": stances, "contacts": contacts, "runs": runs, "events": events,
                 "intents": intents, "invitations": invitations, "communication_decisions": decisions,
                 "contact_waits": ContactWait(store).rows(scope),
@@ -402,7 +388,82 @@ class AutonomyCoordinator:
                 "budget": {"day": day(), "models": usage[0] if usage else 0},
                 "channels": {"gui": True, "next_chat": True, "qq": False, "offline": False}}
 
-    def _detail(self, payload):
+    @staticmethod
+    def _intent_view(stack, scope, intent):
+        stored = stack.invitations.repository.get_intent(scope, intent["id"])
+        material_valid = True
+        try:
+            stack.invitations.host.validate_intent_material(stored)
+        except ValueError:
+            intent["topic"] = "话题材料已失效"
+            material_valid = False
+        if intent["state"] == "active":
+            intent["blockers"] = stack.invitations.delivery_blockers(scope, stored)
+        try:
+            stack.invitations.host.validate_intent(scope, stored)
+        except ValueError:
+            intent["reason"] = "意图已结束或资料已变化，原理由不再展示"
+        return intent, stored, material_valid
+
+    @staticmethod
+    def _invitation_view(stack, scope, invitation, intent_view):
+        if intent_view is None or not intent_view[2]:
+            invitation.update(topic="话题材料已失效", invitation_text="")
+            if invitation["state"] in {"prepared", "awaiting_reply", "accepted", "deferred"}:
+                invitation.update(state="withdrawn", deferred_reason="source_changed")
+            return
+        intent, stored, _ = intent_view
+        invitation["topic"] = intent["topic"]
+        if invitation["state"] == "prepared":
+            invitation["blockers"] = stack.invitations.delivery_blockers(scope, stored, attempt_id=invitation["id"])
+        elif invitation["state"] == "awaiting_reply" and invitation["expires_at"] is not None and invitation["expires_at"] <= time.time():
+            invitation["state"] = "expired"
+
+    def observation_detail(self, store, *, kind, id, version=None):
+        """Called under the observer read lock with a current session."""
+        if kind == "run" and version is None:
+            try:
+                detail = self._detail({"kind": "run", "id": id}, include_checkpoint=False)
+            except ValueError:
+                return {"available": False}
+            finish = detail.get("finish_receipt") or {}
+            communication = detail.get("communication_receipt") or {}
+            return {"available": True, "run_status": detail["status"], "reason": detail.get("reason"),
+                    "model_calls": detail.get("model_calls", 0), "steps": detail.get("steps", 0),
+                    "activity_plan": detail.get("activity_plan"),
+                    "finish": {key: finish.get(key) for key in ("decision", "progress_kind", "summary", "reason", "resulting_status", "substantive_progress")},
+                    "communication": {key: communication.get(key) for key in ("decision", "reason", "outcome", "blockers")}}
+        tables = {"contact": "thought_contacts", "intent": "v2_contact_intents", "invitation": "v2_invitation_attempts"}
+        if kind not in tables or version is None or not version.isascii() or not version.isdecimal() or len(version) > 18:
+            return {"available": False}
+        row = store.conn.execute(f"SELECT * FROM {tables[kind]} WHERE id=? AND epoch=? AND version=?",
+                                 (id, self.epoch, int(version))).fetchone()
+        if row is None:
+            return {"available": False}
+        if kind == "contact":
+            if not thoughts.valid_basis(store, json.loads(row["basis"])):
+                return {"available": False}
+            return {"available": True, "state": row["status"],
+                    **{key: row[key] for key in ("message", "motive", "mode", "expires_at")}}
+        from .autonomy_v2 import build
+        from .autonomy_v2.models import Scope
+        stack = build(store=store)
+        scope = Scope(session_epoch=self.epoch, channel_id="gui")
+        intent_row = row if kind == "intent" else store.conn.execute(
+            "SELECT * FROM v2_contact_intents WHERE id=? AND epoch=?", (row["intent_id"], self.epoch)
+        ).fetchone()
+        intent_view = self._intent_view(stack, scope, dict(intent_row)) if intent_row else None
+        if kind == "intent":
+            item = intent_view[0]
+            return {"available": True, **{key: item.get(key) for key in
+                    ("state", "topic", "reason", "motive", "blockers", "next_eligible_at")}}
+        item = dict(row)
+        self._invitation_view(stack, scope, item, intent_view)
+        return {"available": True, **{key: item.get(key) for key in
+                ("state", "topic", "invitation_text", "prepared_at", "delivered_at", "expires_at",
+                 "deferred_reason", "blockers")}}
+
+    def _detail(self, payload, *, include_checkpoint=True):
         store = self.service.store
         if payload.get("kind") == "question":
             row = self._question(payload.get("id"), payload.get("version"))
@@ -435,7 +496,9 @@ class AutonomyCoordinator:
             if row and thoughts.valid_basis(store, json.loads(row["basis"])):
                 from .autonomy_v2 import build
                 from .autonomy_v2.planning import ActivityPlanning
-                return {"id": row["id"], "status": row["status"], "messages": json.loads(row["checkpoint"]),
+                return {"id": row["id"], "status": row["status"], "reason": row["reason"],
+                        "model_calls": row["model_calls"], "steps": row["steps"],
+                        "messages": json.loads(row["checkpoint"]) if include_checkpoint else [],
                         "activity": info,
                         "communication_receipt": build(store=store).communication.get_for_run(self.epoch, row["id"]),
                         "activity_plan": ActivityPlanning(store).get(row["id"]),
@@ -484,11 +547,16 @@ class AutonomyCoordinator:
                     thoughts.event(self.service.store, "runner_error", "autonomy", {"type": type(exc).__name__})
 
     def _cycle(self):
+        from .conversation_mode import WORK, current
+
         service = self.service
         with service._lock:
-            if not self._idle():
+            if not self._idle() or current(service.store) == WORK:
                 return
             store = service.store
+            config = thoughts.settings(store)
+            if sleep_diary.observe(store, config)["phase"] in sleep_diary.PENDING:
+                return
             if time.time() - store.meta_get_time("autonomy_last_cleanup") >= 60:
                 thoughts.expire_dependencies(store)
                 with store.source_transaction():
@@ -505,7 +573,6 @@ class AutonomyCoordinator:
             if activity.active_idle(store):
                 return  # Voluntary rest: no delivery, no model call, host timer only.
             self._deliver_invitations_locked()
-            config = thoughts.settings(store)
             run = store.conn.execute("SELECT * FROM exploration_runs WHERE epoch=? AND status='queued' ORDER BY created_at LIMIT 1",
                                      (self.epoch,)).fetchone()
             if not config["allow_paid"] or (autonomy_policy.TEST_CONTROLS_ONLY and config["wake_state"] != "awake"):
@@ -669,8 +736,10 @@ class AutonomyCoordinator:
                 guidance = CONTACT_GUIDANCE if contact else RUN_GUIDANCE + "\n" + activity.GUIDANCE[mode]
                 if not contact:
                     guidance += "\n" + (FREE_INTEREST_GUIDANCE if free_interest else "可先用thought_search/thought_load了解任务。")
-                intro = [{"role": "system", "content": system}, {"role": "system", "content": guidance},
-                    {"role": "system", "content": "当前实际资料（非新的用户指令）：\n" + thoughts.dump({
+                intro = [
+                    ("stable", "autonomous_prefix", system),
+                    ("stable", "autonomous_guidance", guidance),
+                    ("background", "autonomous_state", "当前实际资料（非新的用户指令）：\n" + thoughts.dump({
                         "lifecycle": activity.lifecycle(config), "activity": mode,
                         "selection": {key: value for key, value in info["selection"].items()
                                       if key not in {"draw_weights", "previous_activity"}},
@@ -685,19 +754,25 @@ class AutonomyCoordinator:
                         "manual_requested": bool(run["manual"]),
                         "recent_dialogue": [dict(r) for r in recent], "limits": {k: None if autonomy_policy.TEST_CONTROLS_ONLY else config[k] for k in ("run_models", "run_steps", "run_seconds")},
                         "test_controls_only": autonomy_policy.TEST_CONTROLS_ONLY,
-                        "test_policy_notice": "当前测试跳过运行额度/时段/间隔；选题价值、用户等待和工具权限仍生效，可以休息。" if autonomy_policy.TEST_CONTROLS_ONLY else None})},
-                    {"role": "system", "content": ("记忆可在找题时按需浏览。" if free_interest else memory.initial())
-                     if "memory" in permitted else "记忆读取本模式未开放。"}]
+                        "test_policy_notice": "当前测试跳过运行额度/时段/间隔；选题价值、用户等待和工具权限仍生效，可以休息。" if autonomy_policy.TEST_CONTROLS_ONLY else None})),
+                ]
+                if "memory" not in permitted:
+                    intro.append(("stable", "autonomous_memory_policy", "记忆读取本模式未开放。"))
+                elif free_interest:
+                    intro.append(("stable", "autonomous_memory_policy", "记忆可在找题时按需浏览。"))
+                else:
+                    intro.append(("index", "ordinary_memory_catalogue", memory.initial()))
                 if registry is not None and "persona" in permitted:
-                    intro.append({"role": "system", "content": registry.catalogue_block()})
+                    intro.append(("background", "persona_registry", registry.catalogue_block()))
                 contact_index = session.initial("")
                 if contact_index:
-                    intro.append({"role": "system", "content": contact_index})
+                    intro.append(("index", "autonomous_contact_index", contact_index))
                 previous_checkpoint = json.loads(run["checkpoint"])
                 if previous_checkpoint:
-                    intro.append({"role": "system", "content": "此前探索行动与真实回执（历史资料，不自动重放；旧引用需重新检索）：\n"
-                                  + thoughts.dump(previous_checkpoint)})
-                messages = list(intro)
+                    intro.append(("background", "autonomous_checkpoint",
+                                  "此前探索行动与真实回执（历史资料，不自动重放；旧引用需重新检索）：\n"
+                                  + thoughts.dump(previous_checkpoint)))
+                messages = [{"role": "system", "content": content} for _, _, content in intro]
                 tools = [tool for tool in thoughts.tools("gui", free_interest=free_interest, contact=contact)
                          if tool["function"]["name"] not in {"contact_propose", "contact_reply", "contact_availability"}]
                 if "memory" in permitted:
@@ -717,8 +792,8 @@ class AutonomyCoordinator:
                     tools += capability_registry.sdk_group("search")
                 trace = context_observation.begin_request(store, service.cfg, request_id=run["id"], scope="gui")
                 if trace is not None:
-                    for message in intro:
-                        trace.block("background", "autonomous_material", message["content"])
+                    for kind, name, content in intro:
+                        trace.block(kind, name, content)
                 basis = thoughts.current_basis(store, context)
                 with store.source_transaction():
                     started = time.time()
@@ -769,14 +844,23 @@ class AutonomyCoordinator:
                 if not calls:
                     reason = "model_finished"
                     break
-                for tc in calls:
+                for ordinal, tc in enumerate(calls, 1):
+                    def tool_event(state, reason=None, result=None):
+                        if trace is not None:
+                            trace.tool(tc.function.name, call_id=trace_call.call_id, ordinal=ordinal,
+                                       state=state, reason=reason, result=result)
                     with service._lock:
                         self._gate(run, config, revision, basis, latest, deadline)
                         if not autonomy_policy.TEST_CONTROLS_ONLY and performed >= config["run_steps"]:
                             raise YieldToForeground("tool_step_budget")
                         args, error = capability_registry.parse_call(tc.function.name, tc.function.arguments, tools)
+                        refusal = error.get("error") if error else None
                         if error is None and not contact:
                             error = planning.tool_error(run['id'], tc.function.name, args, context.get("interest_browse"))
+                            if error:
+                                refusal = "exploration_policy"
+                        if error is None:
+                            tool_event("entered")
                         performed += 1
                         headroom = input_headroom(service.cfg.context, messages, tools)
                         memory.remaining_tokens = None if headroom is None else max(0, headroom)
@@ -809,6 +893,9 @@ class AutonomyCoordinator:
                             messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
                             basis = thoughts.current_basis(store, context)
                             self._save_checkpoint(run, previous_checkpoint + messages[len(intro):], basis, step=True)
+                    if trace is not None:
+                        trace.block("tool_result", tc.function.name, result)
+                    tool_event("rejected" if refusal else "returned", refusal, result)
                     if tc.function.name in {"activity_finish", "contact_plan"} and not json.loads(result).get("error"):
                         reason = "contact_evaluated" if contact else "activity_finished"
                         break

@@ -1,9 +1,9 @@
 """上下文装配清单与预算（模型参与上下文组装设计 v1 · 阶段 C0）。
 
 只读工具：估算、完整往返选择、去重与总预算守卫——不调用模型、不写库。
-块级清单把一次请求的内容分为五类（设计 §11 C0）：
+块级清单记录一次调用的各类材料（设计 §11 C0）：
   stable（宪法/人格/协议）、background（资料块）、index（候选索引，C1 起）、
-  history（完整往返）、tool_result（工具结果，随消息保留）。
+  history（近期历史往返）、user_new（当前用户消息）、tool_result（工具结果，随消息保留）。
 预算按保守长度估算（中文字符≈1 token、ASCII≈1/4），不宣称等于真实
 tokenizer；真实 usage 仅用于事后校准（设计 §7.1）。
 """
@@ -51,7 +51,7 @@ def over_input_budget(config: ContextConfig, messages: list[dict], tools: list[d
 
 @dataclass
 class Block:
-    kind: str          # stable | background | index | history | tool_result
+    kind: str
     name: str
     tokens: int
     chars: int | None = None      # 观测 SDK：块字符数与原文引用（同一记录的投影）
@@ -64,10 +64,14 @@ class ContextManifest:
     blocks: list[Block] = field(default_factory=list)
     history: dict = field(default_factory=dict)
 
-    def add(self, kind: str, name: str, content: str) -> None:
-        self.blocks.append(Block(kind, name, estimate_tokens(content),
-                                 len(content) if isinstance(content, str) else None,
-                                 content if isinstance(content, str) else None))
+    def add(self, kind: str, name: str, content: str, *, before_current_user: bool = False) -> None:
+        block = Block(kind, name, estimate_tokens(content),
+                      len(content) if isinstance(content, str) else None,
+                      content if isinstance(content, str) else None)
+        if before_current_user and self.blocks and self.blocks[-1].kind == "user_new":
+            self.blocks.insert(-1, block)
+        else:
+            self.blocks.append(block)
 
     def total(self) -> int:
         return sum(b.tokens for b in self.blocks)

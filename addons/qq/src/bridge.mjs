@@ -148,6 +148,9 @@ export class Bridge {
         request_id: r.request_id, source: r.source, text: r.text });
       if (response.code === 200 || response.code === 202) return this.consume(r, response.data);
       const code = codeOf(response.data);
+      if (response.code === 409 && code === "work_mode_paused") {
+        this.notice(r, "Alice 正在工作模式，QQ 聊天暂时暂停。"); this.save(); return;
+      }
       if (response.code === 409 && code === 'busy') {
         r.status = 'queued'; r.retries++; r.retry_at = Date.now() + Math.min(8000, 1000 * 2 ** Math.min(r.retries, 3)) + Math.random() * 500; this.save(); return;
       }

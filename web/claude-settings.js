@@ -1,18 +1,17 @@
 /* Claude has its own grant. Opening settings never starts a CLI task. */
 (function () {
   "use strict";
-  const modal = document.getElementById("settings-modal");
-  const tab = document.createElement("button");
-  tab.type = "button"; tab.dataset.settings = "claude";
-  tab.setAttribute("aria-pressed", "false"); tab.setAttribute("aria-controls", "claude-settings"); tab.textContent = "Claude";
-  modal.querySelector('[data-settings="workers"]').after(tab);
+  const details = document.createElement("details");
+  details.id = "work-claude";
+  details.className = "settings-group settings-help";
+  const summary = document.createElement("summary");
+  summary.textContent = "Claude 授权";
   const section = document.createElement("section");
   section.id = "claude-settings";
-  section.className = "settings-section worker-config hidden";
-  section.dataset.settingsSection = "claude";
+  section.className = "worker-config";
   section.setAttribute("aria-labelledby", "claude-settings-title");
   section.innerHTML = `
-    <div class="worker-settings-head settings-page-head"><h2 id="claude-settings-title" class="panel-title">Claude 授权</h2><button id="claude-settings-refresh" class="link" type="button">同步状态</button></div>
+    <div class="worker-settings-head settings-page-head"><h4 id="claude-settings-title" class="sr-only">Claude 授权</h4><button id="claude-settings-refresh" class="link" type="button">同步状态</button></div>
     <p id="claude-settings-status" class="worker-status" role="status" aria-live="polite">尚未读取授权状态</p>
     <p class="settings-hint settings-page-note">先安装并登录本机 Claude CLI，再保存派工授权。</p>
     <form id="claude-policy-form" class="settings-group" aria-labelledby="claude-policy-title">
@@ -46,7 +45,8 @@
       <p class="worker-hint">Claude 在执行任务时启动本机 CLI，使用独立于 DSH 的授权。两者各可运行一个任务、排队四个，并可同时工作。参数一致时保留当前授权。</p>
       <p class="worker-hint">Claude 窗口只展示 Claude 会话。归档、恢复和删除仅整理 Alice 中的记录，工作目录文件保留。已有任务可引用到主聊天，同一任务暂不支持追加执行。</p>
     </details>`;
-  modal.querySelector(".settings-body").append(section);
+  details.append(summary, section);
+  document.getElementById("conversation-agents").append(details);
   const $ = (id) => document.getElementById(id);
   const form = $("claude-policy-form"), result = $("claude-policy-result");
   let snapshot = null, dirty = false, busy = false, visible = false, reading = false;
@@ -161,7 +161,6 @@
   });
   $("claude-settings-refresh").onclick = refresh;
   window.AliceClaudeSettings = {
-    open() { $("settings-btn").click(); window.AliceUI?.selectSettings("claude"); },
     setVisible(value) {
       visible = value === true;
       window.AliceWorkers?.setToolSettingsVisible?.("claude-agent", visible);
