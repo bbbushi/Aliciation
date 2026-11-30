@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>上下文观测 · Context Insights</title>
+<title>上下文观测 · Alice Lab</title>
 <link rel="stylesheet" href="inspector.css">
 <link rel="stylesheet" href="context-viewer.css">
 </head>
@@ -11,35 +11,32 @@
 <header class="ci-top">
   <div class="ci-head-row">
     <h1>上下文观测</h1>
-    <button id="ci-refresh" class="ci-btn" type="button">刷新</button>
-    <p id="ci-status" class="ci-status" role="status">正在读取观测状态…</p>
+    <div class="ci-head-actions">
+      <a class="ci-btn ci-doc-link" href="#ci-doc-title">输入稿面</a>
+      <details class="ci-access">
+        <summary id="ci-access-label">连接状态</summary>
+        <p id="ci-status" class="ci-status" role="status">正在读取观测状态…</p>
+      </details>
+      <button id="ci-refresh" class="ci-btn" type="button">刷新</button>
+    </div>
   </div>
-  <div id="ci-requestbar" class="ci-requestbar"></div>
+  <div id="ci-requestbar" class="ci-requestbar">
+    <label for="ci-request-select">观测请求</label>
+    <select id="ci-request-select" disabled><option>正在读取…</option></select>
+    <div class="ci-request-steps" role="group" aria-label="切换请求">
+      <button id="ci-request-older" class="ci-btn" type="button" aria-label="更早的请求" title="更早的请求" disabled>←</button>
+      <button id="ci-request-newer" class="ci-btn" type="button" aria-label="更新的请求" title="更新的请求" disabled>→</button>
+    </div>
+    <span id="ci-request-index" class="ci-hint" role="status"></span>
+  </div>
   <div id="ci-callbar" class="ci-callbar" role="group" aria-label="本次请求的模型调用" hidden></div>
 </header>
 <main class="ci-dash">
-  <section class="ci-doc" aria-labelledby="ci-doc-summary">
-    <div id="ci-doc-head" class="ci-doc-bar">
-      <h2 id="ci-doc-summary" class="ci-doc-summary">选择一次调用</h2>
-      <div class="ci-doc-actions">
-        <button id="ci-expand" class="ci-btn" type="button" disabled>全部展开</button>
-        <button id="ci-collapse" class="ci-btn" type="button" disabled>全部收起</button>
-        <label class="ci-search">
-          <span class="ci-sr">搜索本次输入</span>
-          <input id="ci-search" type="search" placeholder="搜索正文、标签或参数…" autocomplete="off">
-        </label>
-        <span id="ci-search-count" class="ci-search-count" role="status"></span>
-        <button id="ci-copy" class="ci-btn" type="button" disabled title="复制已留存的原始输入结构">复制上下文</button>
-      </div>
-    </div>
-    <p id="ci-doc-note" class="ci-doc-note" role="status"></p>
-    <div id="ci-doc" class="ci-doc-body"></div>
-  </section>
   <section id="ci-facts" class="ci-facts" aria-label="调用概况"></section>
   <div class="ci-row2">
     <section class="ci-card">
       <h2>正文组成</h2>
-      <p class="ci-hint">按模型读取顺序铺开，颜色即左侧标签的类别色；点一段跳到稿面对应位置。</p>
+      <p class="ci-hint">色带按读取顺序排列，点一段跳到输入稿面。</p>
       <div id="ci-composition" class="ci-card-body"></div>
     </section>
     <section class="ci-card">
@@ -51,10 +48,33 @@
           <button data-trend-mode="delta" class="ci-mode" type="button" aria-pressed="false">正文变化</button>
         </span>
       </div>
-      <p class="ci-hint">每个模型请求一根柱；点柱切换当前调用。</p>
+      <div class="ci-trend-views" role="group" aria-label="趋势范围">
+        <button data-trend-scope="requests" class="ci-mode active" type="button" aria-pressed="true">近期请求</button>
+        <button data-trend-scope="calls" class="ci-mode" type="button" aria-pressed="false">本次调用</button>
+      </div>
       <div id="ci-trend" class="ci-card-body"><p class="ci-hint">先选择请求。</p></div>
     </section>
   </div>
+  <section class="ci-doc" aria-labelledby="ci-doc-title">
+    <div id="ci-doc-head" class="ci-doc-bar">
+      <div>
+        <h2 id="ci-doc-title">输入稿面</h2>
+        <p id="ci-doc-summary" class="ci-doc-summary">选择一次调用</p>
+      </div>
+      <div class="ci-doc-actions">
+        <button id="ci-expand" class="ci-btn" type="button" disabled>全部展开</button>
+        <button id="ci-collapse" class="ci-btn" type="button" disabled>全部收起</button>
+        <label class="ci-search">
+          <span class="ci-sr">搜索本次输入</span>
+          <input id="ci-search" type="search" placeholder="搜索正文、标签或参数…" autocomplete="off">
+        </label>
+        <span id="ci-search-count" class="ci-search-count" role="status"></span>
+        <button id="ci-copy" class="ci-btn" type="button" disabled title="复制带序号的可读上下文">复制上下文</button>
+      </div>
+    </div>
+    <p id="ci-doc-note" class="ci-doc-note" role="status"></p>
+    <div id="ci-doc" class="ci-doc-body"></div>
+  </section>
   <details class="ci-card ci-fold" id="ci-trace-fold">
     <summary>
       <h2 class="ci-fold-title">装配与选择决策</h2>
@@ -64,6 +84,10 @@
       <p class="ci-hint">本次请求登记的全部装配块与取舍记录；没进入当前调用的材料如实标注。</p>
       <div id="ci-browser" class="ci-card-body"></div>
     </div>
+  </details>
+  <details class="ci-card ci-fold" id="ci-receipts" hidden>
+    <summary><h2 class="ci-fold-title">回复与调用回执</h2></summary>
+    <div id="ci-receipt-facts" class="ci-fold-body"></div>
   </details>
 </main>
 <script src="observer-client.js"></script>

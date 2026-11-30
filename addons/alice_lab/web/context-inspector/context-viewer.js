@@ -76,7 +76,7 @@
   };
   function selection(value) {
     const match = /^(history|source_history):(\d+)$/.exec(value ?? "");
-    return match ? `${match[1] === "history" ? "历史对话" : "来源关联对话"} #${match[2]}` : "装配候选";
+    return match ? (match[1] === "history" ? "历史对话" : "来源关联对话") : "装配候选";
   }
   const parameters = {
     model: "模型", temperature: "生成温度", top_p: "候选词累计概率", max_tokens: "输出上限",
@@ -97,6 +97,127 @@
   };
   const argument = (key, index) => label(argumentNames, key, `输入项 ${index + 1}`);
   const parameterLabel = (key, index) => label(parameters, key, `其他设置 ${index + 1}`);
+  const materialNames = {
+    ...argumentNames, created_at: "记录时间", title: "标题", text: "正文", answer: "正文",
+    conversation_mode: "对话模式", memory_mode: "记忆读取方式", channel: "交流渠道",
+    assistant: "Alice", user: "用户", role: "消息角色", type: "类型", kind: "类别",
+    coverage: "覆盖范围", reading_policy: "读取方式", retained: "是否留存",
+    source_url: "来源链接", url: "链接", items: "条目", sources: "来源", messages: "消息",
+    count: "数量", loaded: "已载入材料", detail_state: "正文状态", error: "失败说明",
+    code: "结果", warning: "提醒", not_loaded: "待载入", results: "查询结果",
+    persona_index_available: "可按需查阅人格材料", initial_source_count: "本轮新增来源数",
+    continued_source_count: "续接来源数", worker_ref_count: "协作资料数",
+    packet_id: "来源引用", packet_ids: "来源引用", created: "记录时间",
+    expires_at: "有效期限", fetched_at: "获取时间", latest: "最新记录",
+    turn: "对话轮次", turns: "涉及的对话轮次", platform: "平台", provenance: "出处",
+    provenance_status: "出处状态", evidence: "依据", result: "结果", reason: "原因",
+    available: "可用", not_exposed: "本轮未开放的能力", version: "版本", command: "能力",
+    covered_turns: "已覆盖的对话轮数", task_process: "过程", reflection: "反省", tool_calls: "工具请求"
+  };
+  const materialValues = {
+    direct:"直接读取", indexed:"按目录读取", daily:"日常对话", work:"工作模式",
+    loaded:"已载入", not_loaded:"尚未载入",
+    prior_unverified:"来源未经核实", unavailable:"无法读取", unknown_ref:"未找到该引用",
+    kept:"已保留", released:"已移出", not_kept:"在工作集中未找到", ok:"成功", error:"失败",
+    rejected:"已拒绝", skipped:"已跳过", completed:"已完成", none:"无", unknown:"未知",
+    ...parameterValues
+  };
+  const referenceKey = /(?:^|_)(?:id|ids|ref|refs)$/;
+  const internalKey = /(?:^|_)(?:hash|sha256|nonce|token)$|^session_epoch$/;
+  const stateKey = /(?:^|_)(?:status|state|mode|kind|type|code|reason)$/;
+  const proseKey = /(?:^|_)(?:title|text|content|summary|question|description|message|quote|note|query|url|model|name)$/;
+
+  function scalar(value, key) {
+    if (value == null || value === "") return "未记录";
+    if (typeof value === "boolean") return value ? "是" : "否";
+    if (key === "role") return label(roles, value, "其他角色");
+    if (key === "command" || key === "tool" || key === "tools" || key === "commands") return tool(value);
+    if (key === "available" && typeof value === "string") return tool(value);
+    if (stateKey.test(key)) {
+      const known = label(materialValues, value, null) || label(reasons, value, null);
+      if (known) return known;
+      if (typeof value !== "string" || /^[\w.-]+$/.test(value)) return "其他取值";
+    }
+    if (typeof value === "string" && !proseKey.test(key)
+        && (/^[0-9a-f]{24,}$/i.test(value) || /^[\w-]+:\d+$/.test(value))) return "记录引用";
+    return String(value);
+  }
+
+  function numbered(value, options = {}) {
+    const name = options.name || ((key, i) => label(materialNames, key, `附加信息 ${i + 1}`));
+    const render = options.value || scalar;
+    const references = options.references || new Map();
+    const lines = [];
+    function visit(item, key, path, prefix) {
+      const indent = "  ".repeat(Math.max(0, path.length - 1));
+      const lead = prefix ? `${indent}${path.join(".")} ${prefix}` : "";
+      if (internalKey.test(key)) return;
+      if (referenceKey.test(key)) {
+        const records = (Array.isArray(item) ? item : [item]).filter(value =>
+          typeof value === "number" || typeof value === "string" && value !== "");
+        const group = key.replace(/s$/, "");
+        const display = records.map(value => {
+          const identity = `${group}:${value}`;
+          if (!references.has(identity)) references.set(identity, references.size + 1);
+          return `记录 ${references.get(identity)}`;
+        });
+        lines.push(`${lead} · ${display.join("、") || "无关联记录"}`);
+        return;
+      }
+      if (!item || typeof item !== "object") {
+        const text = String(render(item, key));
+        lines.push(lead ? `${lead} · ${text.replaceAll("\n", "\n" + indent + "  ")}` : text);
+        return;
+      }
+      const pairs = Object.entries(item).filter(([child]) => !internalKey.test(child));
+      if (path.length >= 12 && pairs.length) {
+        lines.push(`${lead} · ${pairs.length} 项更深的明细`);
+        return;
+      }
+      if (lead) lines.push(`${lead} · ${pairs.length} 项`);
+      if (!pairs.length && !lead) lines.push("没有条目");
+      for (const [i, [child, detail]] of pairs.entries()) {
+        const array = Array.isArray(item);
+        visit(detail, array ? key : child, [...path, i + 1], array ? "条目" : name(child, i));
+      }
+    }
+    visit(value, "", [], "");
+    return lines.join("\n");
+  }
+
+  // Structured fragments may be preceded by a brief description in the input.
+  function material(text, options) {
+    if (typeof text !== "string") return numbered(text, options);
+    const starters = /(?:^|[：:])[ \t]*([\[{])/gm;
+    let cursor = 0, rendered = "";
+    for (let match; (match = starters.exec(text));) {
+      const start = starters.lastIndex - 1;
+      let depth = 0, quoted = false, escaped = false, end = start;
+      for (; end < text.length; end++) {
+        const char = text[end];
+        if (quoted) {
+          if (escaped) escaped = false;
+          else if (char === "\\") escaped = true;
+          else if (char === '"') quoted = false;
+        } else if (char === '"') quoted = true;
+        else if (char === "{" || char === "[") depth++;
+        else if ((char === "}" || char === "]") && --depth === 0) break;
+      }
+      if (end === text.length) break;
+      try {
+        const value = JSON.parse(text.slice(start, end + 1));
+        const preceding = text.slice(cursor, start);
+        const suffix = text[end + 1];
+        rendered += preceding;
+        if (rendered && !rendered.endsWith("\n")) rendered += "\n";
+        rendered += numbered(value, options);
+        if (suffix && suffix !== "\n") rendered += "\n";
+        cursor = end + 1;
+        starters.lastIndex = cursor;
+      } catch (_) { /* The brackets are part of the surrounding prose. */ }
+    }
+    return rendered + text.slice(cursor);
+  }
   function parameterValue(value, key) {
     if (Array.isArray(value)) return value.map(item => parameterValue(item, key)).join("、") || "空列表";
     if (value !== null && typeof value === "object") {
@@ -110,7 +231,7 @@
   }
   function parameterLines(snapshot) {
     const rows = Object.entries(snapshot?.covered || {}).map(([key, value], i) =>
-      `${parameterLabel(key, i)}：${parameterValue(value, key)}`);
+      `${i + 1}. ${parameterLabel(key, i)} · ${parameterValue(value, key)}`);
     if (snapshot?.uncovered?.length) rows.push(`${snapshot.uncovered.length} 项附加参数未留存取值`);
     return rows;
   }
@@ -118,7 +239,7 @@
     purpose: value => label(purposes, value, "其他模型调用"),
     attempt: value => label(attempts, value, value ? "调用状态未识别" : "暂无调用尝试"),
     role: value => label(roles, value, "未识别的消息角色"),
-    tool, block, kind, selection, parameterLines, argument,
+    tool, block, kind, selection, parameterLines, argument, numbered, material, scalar,
     reason: value => label(reasons, value, value ? "原因未识别" : "原因未记录")
   };
 })();
@@ -159,7 +280,10 @@
         ineligible: "本轮注释不满足缓存条件", unavailable: "本轮注释未能写入缓存"};
       if (cache[audit.cache_status]) parts.push(cache[audit.cache_status]);
     }
-    if (audit.missing_fields?.length) parts.push(`缺少 ${audit.missing_fields.join("、")}`);
+    if (audit.missing_fields?.length) {
+      const fields = {answer: "正文", task_process: "过程", reflection: "反省"};
+      parts.push(`缺少 ${audit.missing_fields.map((field, index) => fields[field] || `第 ${index + 1} 栏`).join("、")}`);
+    }
     if (audit.extra_field_count) parts.push(`多出 ${audit.extra_field_count} 个字段`);
     if (audit.json_line && audit.json_column) parts.push(`第 ${audit.json_line} 行第 ${audit.json_column} 列`);
     if (Number.isInteger(audit.output_chars)) parts.push(`模型正文 ${audit.output_chars} 字符`);
@@ -186,8 +310,8 @@
       if (states[review.status]) parts.push(states[review.status]);
       if (Number.isInteger(review.elapsed_ms)) parts.push(`复读 ${review.elapsed_ms} ms`);
       const labels = {answer: "正文", task_process: "过程", reflection: "反省"};
-      for (const edit of review.changes || []) {
-        parts.push(`#${edit.id} ${labels[edit.from]} → ${labels[edit.to]}`);
+      for (const [index, edit] of (review.changes || []).entries()) {
+        parts.push(`调整 ${index + 1} · ${labels[edit.from] || "其他栏"} → ${labels[edit.to] || "其他栏"}`);
       }
     }
     if (Number.isInteger(audit.first_content_ms)) parts.push(`正文就绪 ${audit.first_content_ms} ms`);

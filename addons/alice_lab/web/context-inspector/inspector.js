@@ -1,7 +1,7 @@
-/* 上下文观测插件 · 稿面为主体。
+/* 上下文观测插件 · 先看调用与构成，再沿稿面查证。
    一份按模型读取顺序排开的稿子：左侧标签栏对准各段首行，行号栏贯穿全文，段落就地展开。
    仅凭元数据也能排出骨架（此时行号栏显示字符位置）；正文须授权后随整次调用读入。
-   调用概况、正文组成、调用趋势与装配决策退到稿面下方。只读；轮询仅页面可见时。
+   装配与选择决策默认折叠。只读；轮询仅页面可见时。
    数据全部来自公开投影；字符估算与供应商 usage 分列。 */
 "use strict";
 (() => {
@@ -20,7 +20,6 @@
     if (cls) n.className = cls;
     return n;
   };
-  const pretty = value => typeof value === "string" ? value : JSON.stringify(value, null, 2);
   const lower = value => (value ?? "").toLocaleLowerCase();
   const bodyReason = labels.reason;
 
@@ -43,14 +42,15 @@
   const roleKind = (role) => role === "tool" ? "tool_result" : role === "assistant" ? "assistant"
     : role === "system" || role === "developer" ? "stable" : "other";
   const ROLES = { system: "系统", developer: "应用", user: "用户", assistant: "Alice", tool: "工具" };
-  const roleShort = (role) => ROLES[role] || role || "?";
+  const roleShort = (role) => ROLES[role] || "来源未标注";
   const RETAINED = new Set(["stored", "head", "on_disk"]);
   const TALK = new Set(["user", "assistant"]);
 
-  const freshDoc = () => ({ key: null, requestId: null, request: null, call: null, sections: [], texts: new Map(),
+  const freshDoc = () => ({ key: null, requestId: null, request: null, call: null, sections: [], texts: new Map(), references: new Map(),
     payload: null, payloadKey: null, loadingKey: null, controller: null, pending: [], error: "",
     open: new Set(), textRevision: 0, drawn: "" });
-  const state = { requests: [], requestId: null, callId: null, mode: "usage",
+  const startingRequest = new URLSearchParams(location.hash.slice(1)).get("request");
+  const state = { requests: [], requestId: startingRequest, callId: null, mode: "usage", trendScope: "requests",
     capture: {}, canReadBody: false, fullCall: false, doc: freshDoc(), query: "", pinned: null, hovered: null, notice: "" };
   const BODY_CHECK_MS = 3500;
   const GAP_CHARS = 4;      // 块之间这么短的空隙只当分隔符，不单列成段
@@ -171,9 +171,9 @@
     const size = section.chars == null ? "字数未知" : `${count(section.chars)} 字`;
     switch (section.type) {
       case "block":
-        return {name: section.name, kind: section.kind, meta: `${kindLabel(section.kind)} · ${section.role}`, size, plain: at};
+        return {name: section.name, kind: section.kind, meta: `${kindLabel(section.kind)} · ${roleShort(section.role)}`, size, plain: at};
       case "gap":
-        return {name: "未标注的消息片段", kind: "other", meta: `${kindLabel("other")} · ${section.role}`, size,
+        return {name: "未标注的消息片段", kind: "other", meta: `${kindLabel("other")} · ${roleShort(section.role)}`, size,
           plain: `${at} · 字符 ${section.start + 1}–${section.end}`};
       case "history":
         return {name: "近期对话", kind: "history", meta: `${kindLabel("history")} · ${section.members.length} 条消息`, size,
@@ -181,15 +181,15 @@
       case "message":
         if (section.role === "tool") {
           return {name: section.name ? labels.tool(section.name) : "工具回执", kind: "tool_result",
-            meta: `${kindLabel("tool_result")} · tool`, size, plain: at};
+            meta: `${kindLabel("tool_result")} · ${roleShort(section.role)}`, size, plain: at};
         }
         return {name: labels.role(section.role), kind: roleKind(section.role),
-          meta: `${kindLabel(roleKind(section.role))} · ${section.role}`, size, plain: at};
+          meta: `${kindLabel(roleKind(section.role))} · ${roleShort(section.role)}`, size, plain: at};
       case "tool_calls":
-        return {name: "工具请求", kind: "tool_call", meta: `${at} · ${section.role}`,
+        return {name: "工具请求", kind: "tool_call", meta: `${at} · ${roleShort(section.role)}`,
           size: `${section.count} 次`, plain: `这条消息携带 ${section.count} 次工具请求`};
       case "tool_call":
-        return {name: section.name, kind: "tool_call", meta: `${kindLabel("tool_call")} · ${section.role}`, size, plain: "工具输入"};
+        return {name: section.name, kind: "tool_call", meta: `${kindLabel("tool_call")} · ${roleShort(section.role)}`, size, plain: "工具输入"};
       case "tools": {
         const names = section.names.map(name => labels.tool(name));
         return {name: "可用工具定义", kind: "extra", meta: `${kindLabel("extra")} · ${names.length} 项`,
@@ -215,18 +215,19 @@
     const messages = exact ? payload.input.messages || [] : payload.messages || [];
     const sections = [];
     const texts = new Map();
-    const contentText = (record) => record.content == null ? "（无文本正文）" : pretty(record.content);
+    doc.references.clear();
+    const contentText = (record) => record.content == null ? "（无文本正文）"
+      : typeof record.content === "string" ? record.content : labels.numbered(record.content, {references: doc.references});
     for (const section of doc.sections) {
       if (section.type === "tool_calls" && exact && Array.isArray(messages[section.messageSeq]?.tool_calls)) {
         // 完整快照里每次工具请求各成一段
         messages[section.messageSeq].tool_calls.forEach((call, index) => {
-          let args = call?.function?.arguments;
-          try { if (typeof args === "string") args = JSON.parse(args); } catch (_) { /* 保留原始参数文本 */ }
-          const input = args && typeof args === "object" && !Array.isArray(args)
-            ? Object.entries(args).map(([key, value], j) => `${labels.argument(key, j)}：${pretty(value)}`).join("\n")
-            : args == null ? "" : pretty(args);
+          const args = call?.function?.arguments;
+          const input = args == null ? "" : labels.material(typeof args === "string" ? args.trim() : args,
+            {name: labels.argument, references: doc.references});
           const id = `m${section.messageSeq}:call${index}`;
-          sections.push({...section, type: "tool_call", id, count: undefined, chars: input.length, name: labels.tool(call?.function?.name)});
+          sections.push({...section, type: "tool_call", id, count: undefined, chars: typeof args === "string" ? args.length : null,
+            name: labels.tool(call?.function?.name)});
           texts.set(id, entry([{text: input || "没有记录工具输入。"}]));
         });
         continue;
@@ -240,7 +241,7 @@
           if (!fn) return title;
           const fields = Object.entries(fn.parameters?.properties || {}).map(([key, field], j) => {
             const required = fn.parameters?.required?.includes(key) ? "（必填）" : "";
-            return `   ${labels.argument(key, j)}${required}${field?.description ? ` · ${field.description}` : ""}`;
+            return `   ${i + 1}.${j + 1} ${labels.argument(key, j)}${required}${field?.description ? ` · ${field.description}` : ""}`;
           });
           return [title, fn.description, ...fields].filter(Boolean).join("\n");
         });
@@ -275,7 +276,7 @@
           text = contentText(record);
           truncated ||= !!record.truncated;
         }
-        if (text != null) parts.push({role: members.length > 1 ? member.role : null, text});
+        if (text != null) parts.push({role: members.length > 1 ? member.role : null, text: readingText(doc, member, text)});
       }
       texts.set(section.id, parts.length ? entry(parts, {missing, truncated}) : {parts: [], missing});
     }
@@ -283,6 +284,12 @@
     doc.sections = sections;
     doc.texts = texts;
     doc.textRevision += 1;
+  }
+
+  function readingText(doc, section, text) {
+    return ["system", "developer", "tool"].includes(section.role) ||
+      (section.type === "block" && ["index", "background"].includes(section.kind))
+      ? labels.material(text, {references: doc.references}) : text;
   }
 
   // 留存状态：仅元数据时据此标出「已留存但未授权」还是「没留存」
@@ -397,7 +404,7 @@
         {request_id: doc.request.request_id, hash: section.contentHash}, controller.signal);
       if (state.doc !== doc || document.hidden || !state.canReadBody) return;
       doc.texts.set(section.id, data.stored
-        ? entry([{text: data.text || "（空）"}], {truncated: !!data.truncated})
+        ? entry([{text: readingText(doc, section, data.text || "（空）")}], {truncated: !!data.truncated})
         : {parts: [], missing: bodyReason(data.reason)});
     } catch (error) {
       if (state.doc !== doc || document.hidden || controller.signal.aborted) return;
@@ -437,14 +444,21 @@
   }
 
   function jumpTo(id) {
+    state.hovered = null;
+    state.pinned = null;
     if (state.query.trim()) {
       state.query = "";
       el("ci-search").value = "";
       drawDocument();
     }
+    const section = state.doc.sections.find(section => section.id === id);
+    if (section && !state.doc.open.has(id) && canRead(section, state.doc.texts.get(id))) toggleSection(section);
     const sec = el("ci-doc").querySelector(`.ci-sec[data-id="${CSS.escape(id)}"]`);
     if (!sec) return;
-    sec.scrollIntoView({block: "start"});
+    applyFocus();
+    sec.querySelector(".ci-tag, .ci-toggle")?.focus({preventScroll:true});
+    const offset = parseFloat(getComputedStyle(sec).scrollMarginTop) || 0;
+    window.scrollTo({top:window.scrollY + sec.getBoundingClientRect().top - offset, behavior:"instant"});
     sec.classList.remove("is-flash");
     void sec.offsetWidth;
     sec.classList.add("is-flash");
@@ -476,10 +490,10 @@
       summary.textContent = bits.join(" · ");
       const gate = docGate(request);
       if (gate) { noteText = gate; warn = true; }
-      else if (!readably) noteText = "仅元数据：在 Alice 授予正文后，可以在这里逐段展开阅读";
+      else if (!readably) noteText = "要读正文，请从 Alice 的「外部观察 → 正文观察」打开。";
       else if (doc.loadingKey === doc.key) noteText = "正在读取这次调用的已留存输入…";
       else if (doc.error) { noteText = doc.error; warn = true; }
-      else if (doc.payload?.complete) noteText = "完整输入快照 · 行号按可读正文从上到下连续累计";
+      else if (doc.payload?.complete) noteText = "完整输入快照";
       else if (doc.payload) noteText = `部分留存 · ${bodyReason(doc.payload.snapshot_reason)} · 没留存的段落直接标出原因`;
       else noteText = "逐段读取正文 · 行号按已读到的正文累计";
     }
@@ -564,7 +578,8 @@
     doc.sections.forEach((section, index) => {
       const view = viewOf(section), info = kindInfo(view.kind), text = doc.texts.get(section.id);
       const readable = !!text?.parts?.length;
-      const label = lower(`${view.name} ${info.label} ${view.meta} ${view.plain}`);
+      const heading_ = `第 ${index + 1} 段 · ${heading(section)}`;
+      const label = lower(`${heading_} ${info.label} ${view.meta} ${view.plain}`);
       const start = line + 1;
       if (readable) line += text.lineCount;
       let rows = null, hits = null;
@@ -586,7 +601,6 @@
       }
 
       const {sec, tagcell, sheet} = shell(section, view);
-      const heading_ = heading(section);
       sheet.id = `ci-sheet-${index}`;
       if (open) sec.classList.add("is-open");
       sec.setAttribute("aria-label", heading_);
@@ -683,22 +697,26 @@
 
   // ---- 请求条、调用页签、概况、组成、趋势、留痕 ----
 
+  function selectRequest(request) {
+    if (!request) return;
+    state.requestId = request.request_id;
+    state.callId = request.calls.at(-1)?.call_id ?? null;
+    renderAll();
+  }
+
   function renderRequestBar(requests) {
-    const bar = el("ci-requestbar");
-    bar.replaceChildren();
-    for (const request of requests) {
-      const card = document.createElement("button");
-      card.type = "button";
-      card.className = "ci-req" + (request.request_id === state.requestId ? " active" : "");
-      card.append(node("div", `${time(request.first_event_at)}`, "t"));
-      card.append(node("div", `${request.calls.length} 次调用${request.assistant_turn_id ? ` · 回复#${request.assistant_turn_id}` : ""} · ${request.finished ? "已结束" : "进行中"}`, "s"));
-      card.addEventListener("click", () => {
-        state.requestId = request.request_id;
-        state.callId = request.calls.length ? request.calls[request.calls.length - 1].call_id : null;
-        renderAll();
-      });
-      bar.append(card);
-    }
+    const select = el("ci-request-select");
+    const index = requests.findIndex(request => request.request_id === state.requestId);
+    const options = requests.map((request, i) => new Option(
+      `请求 ${i + 1} · ${time(request.first_event_at)}`,
+      request.request_id));
+    select.replaceChildren(...(options.length ? options : [new Option("暂无上下文请求", "")]));
+    select.disabled = !options.length;
+    if (index >= 0) select.value = state.requestId;
+    el("ci-request-newer").disabled = index <= 0;
+    el("ci-request-older").disabled = index < 0 || index >= requests.length - 1;
+    el("ci-request-index").textContent = index < 0 ? "" : index === 0
+      ? `最新 · 共 ${requests.length} 个请求` : `第 ${index + 1} 个 · 共 ${requests.length} 个请求`;
   }
 
   function renderCallTabs(request) {
@@ -727,13 +745,16 @@
 
   function renderFacts(request, call) {
     const box = el("ci-facts");
+    const receipts = el("ci-receipt-facts");
     box.replaceChildren();
+    receipts.replaceChildren();
+    el("ci-receipts").hidden = true;
     if (!request) return;
-    const fact = (k, v, s) => {
+    const fact = (k, v, s, target = box) => {
       const item = node("div", null, "ci-fact");
       item.append(node("div", k, "k"), node("div", v, "v"));
       if (s) item.append(node("div", s, "s"));
-      box.append(item);
+      target.append(item);
       return item;
     };
     const requestUsage = usageOf(request.calls.flatMap(item => item.attempts));
@@ -745,7 +766,7 @@
         : `输入 ${count(usage.prompt)} · 输出 ${count(usage.completion)} · ${details}`);
       if (call.attempts.length > 1) {
         fact("各次尝试", call.attempts.map((attempt, index) =>
-          `第 ${index + 1} 次 ${labels.attempt(attempt.status)} · ${usageTotal(usageOf([attempt]))}`).join("；"));
+          `第 ${index + 1} 次 ${labels.attempt(attempt.status)} · ${usageTotal(usageOf([attempt]))}`).join(" · "), null, receipts);
       }
     }
     const located = new Set((call?.bindings || []).map(binding => binding.block_seq)).size;
@@ -756,11 +777,11 @@
       fact("历史接续来源", `${continued.length} 段`, `共 ${count(continued.reduce((n, b) => n + (b.chars || 0), 0))} 字 · 随近期历史恢复`);
     }
     fact("状态", request.finished ? "已结束" : "进行中",
-      request.assistant_turn_id ? `回复 #${request.assistant_turn_id}` : (request.finished ? "没有已保存的回复" : ""));
+      request.assistant_turn_id ? "回复已保存" : (request.finished ? "没有已保存的回复" : ""));
     const format = window.AliceContextViewer.replySectionsSummary(request.reply_sections);
     if (format) {
       const reply = fact("回复三栏", request.reply_sections.status === "accepted" ? "格式通过"
-        : request.reply_sections.status === "rejected" ? "格式未通过" : "未校验", format);
+        : request.reply_sections.status === "rejected" ? "格式未通过" : "未校验", format, receipts);
       if (state.canReadBody && request.reply_sections.cache_status === "stored") {
         const cached = node("button", "查看缓存注释", "ci-btn");
         cached.type = "button";
@@ -770,10 +791,12 @@
         reply.append(cached);
       }
     }
+    el("ci-receipts").hidden = !receipts.childElementCount;
   }
 
   function renderComposition() {
     const body = el("ci-composition");
+    state.hovered = null;
     body.replaceChildren();
     const {sections, call} = state.doc;
     if (!call) { body.append(node("p", "先选择一次调用。", "ci-hint")); return; }
@@ -781,19 +804,21 @@
     if (!total) { body.append(node("p", "（空输入）", "ci-hint")); return; }
     const band = node("div", null, "ci-band");
     const totals = new Map();
-    for (const section of sections) {
+    for (const [index, section] of sections.entries()) {
       if (!section.chars || section.type === "tool_call") continue;
       const view = viewOf(section);
       totals.set(view.kind, (totals.get(view.kind) || 0) + section.chars);
       const segment = node("button", null, `ci-seg ${kindInfo(view.kind).cls}`);
       segment.type = "button";
       segment.style.width = `${share(section.chars, total)}%`;
-      segment.title = `${view.name} · ${count(section.chars)} 字`;
+      segment.title = `第 ${index + 1} 段 · ${view.name} · ${count(section.chars)} 字`;
       segment.setAttribute("aria-label", `跳到：${segment.title}`);
       segment.addEventListener("click", () => jumpTo(section.id));
       band.append(segment);
     }
-    body.append(node("p", `${count(total)} 字正文 · ${count(call.messages?.count)} 条消息`, "ci-hint"), band);
+    const headline = node("div", null, "ci-composition-total");
+    headline.append(node("strong", count(total)), node("span", `字正文 · ${count(call.messages?.count)} 条消息`));
+    body.append(headline, band);
     const recorded = call.messages?.total_chars;
     if (recorded != null && total + (sections.absorbed || 0) !== recorded) {
       body.append(node("p", `原始记录合计 ${count(recorded)} 字；部分消息缺少可归类的记录。`, "ci-hint"));
@@ -819,13 +844,17 @@
     const body = el("ci-trend");
     body.replaceChildren();
     if (!request) { body.append(node("p", "先选择请求。", "ci-hint")); return; }
-    const calls = request.calls;
-    if (!calls.length) { body.append(node("p", "本轮还没有模型调用。", "ci-hint")); return; }
+    const byRequest = state.trendScope === "requests";
+    const points = byRequest
+      ? state.requests.filter(item => item.calls.length).slice().reverse().map(item =>
+        ({request:item, call:item.calls.at(-1), attempts:item.calls.flatMap(c => c.attempts)}))
+      : request.calls.map(call => ({request, call, attempts:call.attempts}));
+    if (!points.length) { body.append(node("p", "还没有模型调用。", "ci-hint")); return; }
     const usageMode = state.mode === "usage", deltaMode = state.mode === "delta";
-    const totalsOf = (call) => {
+    const totalsOf = ({request:entry, call}) => {
       const totals = {};
       let total = 0;
-      for (const section of outline(request, call)) {
+      for (const section of outline(entry, call)) {
         if (!section.chars || section.type === "tool_call") continue;
         const kind = viewOf(section).kind;
         totals[kind] = (totals[kind] || 0) + section.chars;
@@ -833,21 +862,29 @@
       }
       return {totals, total};
     };
-    const stats = usageMode ? calls.map(call => usageOf(call.attempts)) : calls.map(totalsOf);
+    const stats = usageMode ? points.map(point => usageOf(point.attempts)) : points.map(totalsOf);
     const deltas = deltaMode ? stats.map(({totals}, index) =>
       index === 0 ? [] : KINDS.map(({key}) => (totals[key] ?? 0) - (stats[index - 1].totals[key] ?? 0))) : [];
     const scale = Math.max(1, ...(deltaMode
-      ? deltas.map(parts => parts.reduce((sum, size) => sum + Math.abs(size), 0))
+      ? deltas.flatMap(parts => [1, -1].map(sign =>
+        parts.reduce((sum, size) => sum + Math.max(0, sign * size), 0)))
       : stats.map(item => item.total ?? 0)));
-    const chart = node("div", null, "ci-chart" + (usageMode ? " ci-usage-chart" : ""));
-    calls.forEach((call, index) => {
+    const chart = node("div", null, "ci-chart" + (byRequest ? " ci-requests-chart" : ""));
+    const inspection = node("p", null, "ci-trend-selection");
+    inspection.setAttribute("role", "status");
+    let selectedLabel = "";
+    points.forEach(({request:entry, call}, index) => {
       const item = stats[index];
-      const wrap = node("button", null, "ci-colwrap" + (call.call_id === state.callId ? " active" : ""));
+      const selected = byRequest ? entry.request_id === state.requestId : call.call_id === state.callId;
+      const wrap = node("button", null, "ci-colwrap" + (selected ? " active" : ""));
       wrap.type = "button";
-      wrap.setAttribute("aria-pressed", String(call.call_id === state.callId));
-      const col = node("div", null, "ci-col");
+      wrap.setAttribute("aria-pressed", String(selected));
+      const col = node("div", null, "ci-col" + (deltaMode ? " ci-col-delta" : ""));
       const label = node("div", null, "lbl");
-      label.append(node("div", `${index + 1}. ${labels.purpose(call.purpose)}`));
+      const requestNumber = byRequest ? state.requests.indexOf(entry) + 1 : 0;
+      const pointLabel = byRequest ? `请求 ${requestNumber} · ${time(entry.first_event_at)}`
+        : `调用 ${index + 1} · ${labels.purpose(call.purpose)}`;
+      label.append(node("span", byRequest ? String(requestNumber) : `${index + 1} · ${labels.purpose(call.purpose)}`));
       if (usageMode) {
         if (item.total != null && item.complete !== item.attempts) col.classList.add("ci-usage-partial");
         for (const [type, css] of [["prompt", "ci-usage-input"], ["completion", "ci-usage-output"]]) {
@@ -859,34 +896,47 @@
         if (!item.total) col.append(node("span", null, item.total == null ? "ci-usage-unknown" : "ci-usage-zero"));
         wrap.title = item.total == null ? "用量未知"
           : `${usageTotal(item)} · 输入 ${count(item.prompt)} · 输出 ${count(item.completion)}`;
-        wrap.setAttribute("aria-label", `${label.textContent} · ${wrap.title}`);
       } else {
+        const added = deltaMode ? node("div", null, "ci-delta-added") : col;
+        const removed = deltaMode ? node("div", null, "ci-delta-removed") : null;
+        if (removed) col.append(added, removed);
         for (let rank = KINDS.length - 1; rank >= 0; rank--) {
           const kind = KINDS[rank];
           const value = deltaMode ? deltas[index][rank] : item.totals[kind.key];
           if (!value) continue;
-          const segment = node("span", null, `ci-seg ${value < 0 ? "k-neg" : kind.cls}`);
+          const segment = node("span", null, `ci-seg ${kind.cls}${value < 0 ? " k-neg" : ""}`);
           segment.style.height = `${share(Math.abs(value), scale)}%`;
           segment.title = deltaMode ? `${kind.label} 较上一次 ${value < 0 ? "−" : "+"}${count(Math.abs(value))} 字`
             : `${kind.label} ${count(value)} 字`;
-          col.append(segment);
+          (value < 0 ? removed : added).append(segment);
         }
-        label.append(node("div", `${count(item.total)} 字`));
-        if (deltaMode && index > 0) {
+        wrap.title = `${count(item.total)} 字正文`;
+        if (deltaMode && !index) wrap.title += " · 无前一柱";
+        else if (deltaMode) {
           const change = item.total - stats[index - 1].total;
-          if (change) label.append(node("span", `${change > 0 ? "+" : "−"}${count(Math.abs(change))} 字`, "ci-deltabadge"));
+          const addedChars = deltas[index].reduce((sum, size) => sum + Math.max(0, size), 0);
+          const removedChars = addedChars - change;
+          wrap.title += ` · 增加 ${count(addedChars)} 字 · 减少 ${count(removedChars)} 字`;
         }
       }
+      const description = `${pointLabel} · ${wrap.title}`;
+      wrap.setAttribute("aria-label", description);
+      if (selected) selectedLabel = description;
+      wrap.addEventListener("mouseenter", () => { inspection.textContent = description; });
+      wrap.addEventListener("mouseleave", () => { inspection.textContent = selectedLabel; });
+      wrap.addEventListener("focus", () => { inspection.textContent = description; });
+      wrap.addEventListener("blur", () => { inspection.textContent = selectedLabel; });
       wrap.append(col, label);
       wrap.addEventListener("click", event => {
         state.callId = call.call_id;
-        state.requestId = request.request_id;
+        state.requestId = entry.request_id;
         renderAll();
         if (event.detail === 0) el("ci-trend").querySelector(".ci-colwrap.active")?.focus();
       });
       chart.append(wrap);
     });
-    body.append(chart);
+    inspection.textContent = selectedLabel;
+    body.append(chart, inspection);
     if (usageMode) {
       const legend = node("div", null, "ci-usage-legend");
       const keys = [["ci-usage-input", "输入"], ["ci-usage-output", "输出"]];
@@ -898,8 +948,9 @@
         legend.append(entry);
       }
       body.append(legend);
-    } else if (deltaMode) {
-      body.append(node("p", "与同一请求的上一次调用比较。斜纹代表减少。", "ci-hint"));
+    } else {
+      const basis = byRequest ? "按每个请求的最后一次调用统计正文。" : "";
+      if (deltaMode || basis) body.append(node("p", basis + (deltaMode ? "相对前一柱，上方是增长，下方是减少。" : ""), "ci-hint"));
     }
   }
 
@@ -932,7 +983,7 @@
           || section.members?.some(member => member.blockSeq === block.seq));
         if (target) {
           // 已定位到当前调用的块：点名称跳到稿面对应的一段
-          const link = node("button", name, "ci-ref");
+          const link = node("button", `第 ${state.doc.sections.indexOf(target) + 1} 段 · ${name}`, "ci-ref");
           link.type = "button";
           link.addEventListener("click", () => jumpTo(target.id));
           row.append(link);
@@ -948,8 +999,8 @@
       const selSummary = node("summary", null);
       selSummary.append(node("span", `选择决策 `), node("span", `· ${selections.length} 条`, "cnt"));
       sel.append(selSummary);
-      for (const s of selections.slice(0, 60)) {
-        sel.append(node("p", `${labels.selection(s.source_id)} · ${s.included ? "入选" : "未入选"} · ${labels.reason(s.reason)}`, "ci-hint"));
+      for (const [index, item] of selections.slice(0, 60).entries()) {
+        sel.append(node("p", `${index + 1}. ${labels.selection(item.source_id)} · ${item.included ? "入选" : "未入选"} · ${labels.reason(item.reason)}`, "ci-hint"));
       }
       if (selections.length > 60) sel.append(node("p", `显示前 60 条，共 ${selections.length} 条。`, "ci-hint"));
       tree.append(sel);
@@ -993,6 +1044,7 @@
       state.notice = data.notice || "";
       const quota = info.quota;
       const label = value => value == null ? "未知" : value ? "开" : "关";
+      el("ci-access-label").textContent = state.canReadBody ? "含正文" : "仅元数据";
       status(`采集：元数据 ${label(state.capture.metadata)} · 正文 ${label(state.capture.body)}`
         + ` · 读取：${state.canReadBody ? "含正文" : "仅元数据"}`
         + (quota ? ` · 正文库 ${(quota.body_dir_bytes / 1048576).toFixed(1)} / ${(quota.limit_bytes / 1048576).toFixed(0)} MiB`
@@ -1014,10 +1066,11 @@
           window.AliceContextViewer.close();
         }
         renderAll();
-        if (!state.requests.length) el("ci-requestbar").append(node("p", "暂无上下文请求。", "ci-hint"));
       }
     } catch (error) {
       withholdBodies();
+      el("ci-access-label").textContent = "读取受限";
+      el("ci-access-label").parentElement.open = true;
       if (!document.hidden) status(error.name === "AbortError" ? "资格核对超时，已收起正文。" : error.message, "warn");
     } finally {
       clearTimeout(timeout);
@@ -1049,6 +1102,27 @@
     });
   }
 
+  for (const button of document.querySelectorAll("[data-trend-scope]")) {
+    button.addEventListener("click", () => {
+      state.trendScope = button.dataset.trendScope;
+      for (const scope of document.querySelectorAll("[data-trend-scope]")) {
+        const active = scope === button;
+        scope.classList.toggle("active", active);
+        scope.setAttribute("aria-pressed", String(active));
+      }
+      renderTrend(state.requests.find(request => request.request_id === state.requestId));
+    });
+  }
+  el("ci-request-select").addEventListener("change", event => {
+    selectRequest(state.requests.find(request => request.request_id === event.target.value));
+  });
+  for (const [id, step] of [["ci-request-newer", -1], ["ci-request-older", 1]]) {
+    el(id).addEventListener("click", () => {
+      const index = state.requests.findIndex(request => request.request_id === state.requestId);
+      selectRequest(state.requests[index + step]);
+      if (el(id).disabled) el("ci-request-select").focus({preventScroll:true});
+    });
+  }
   el("ci-refresh").addEventListener("click", () => {
     // 正文读取失败时，点刷新先把这一份重新读一遍
     if (state.doc.error) {
@@ -1074,9 +1148,15 @@
   el("ci-copy").addEventListener("click", async () => {
     const doc = state.doc, data = doc.payload;
     if (!data) return;
-    const text = data.complete ? pretty(data.input)
-      : "【上下文仅部分留存】\n" + pretty({request_id: data.request_id, call_id: data.call_id,
-        snapshot_reason: data.snapshot_reason, messages: data.messages, recorded_metadata: data.call});
+    const sections = doc.sections.map((section, index) => {
+      const view = viewOf(section);
+      const body = doc.texts.get(section.id);
+      return [`第 ${index + 1} 段 · ${view.name}（${view.meta}）`,
+        ...(body?.parts || []).map(part => part.role ? `${roleShort(part.role)}\n${part.text}` : part.text),
+        body?.missing || (!body?.parts?.length ? view.plain || "正文未留存" : ""),
+        body?.truncated ? "正文仅留存开头" : ""].filter(Boolean).join("\n");
+    });
+    const text = [data.complete ? "" : "【上下文仅部分留存】", ...sections].filter(Boolean).join("\n\n");
     try {
       await navigator.clipboard.writeText(text);
       if (state.doc !== doc) return;

@@ -1,29 +1,43 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Alice Lab</title><link rel="stylesheet" href="/lab.css"><script src="/lab.js" defer></script></head>
+<title>Alice Lab</title>
+<link rel="stylesheet" href="/context-inspector/context-viewer.css">
+<link rel="stylesheet" href="/lab.css">
+<script src="/context-inspector/context-viewer.js" defer></script>
+<script src="/lab.js" defer></script></head>
 <body>
 <div class="shell">
   <aside class="rail">
-    <div class="brand"><div class="eyebrow">ALICE / WORKBENCH</div><h1>Alice Lab</h1>
-      <p class="muted rail-note">只读观察 Alice 的运行依据，或在独立档案中测试。</p></div>
+    <div class="brand"><h1>Alice Lab</h1></div>
     <nav id="topics" aria-label="观察模块">
-      <button data-topic="schedule" aria-pressed="true">调度权重</button>
-      <button data-topic="context">上下文</button>
-      <button data-topic="memory">记忆</button>
-      <button data-topic="questions">思想与探索</button>
-      <button data-topic="calls">模型调用</button>
-      <button data-topic="tools">工具层</button>
-      <button data-topic="sources">联网资料与见闻</button>
-      <button data-topic="persona_library">人格导入</button>
+      <button data-topic="overview" aria-pressed="true">运行总览</button>
+      <div class="nav-group" role="group" aria-labelledby="nav-runtime">
+        <span id="nav-runtime">模型与运行</span>
+        <button data-topic="context">上下文</button>
+        <button data-topic="calls">模型调用</button>
+        <button data-topic="tools">工具层</button>
+        <button data-topic="schedule">调度权重</button>
+      </div>
+      <div class="nav-group" role="group" aria-labelledby="nav-material">
+        <span id="nav-material">材料与活动</span>
+        <button data-topic="memory">记忆</button>
+        <button data-topic="questions">思想与探索</button>
+        <button data-topic="sources">联网资料与见闻</button>
+        <button data-topic="persona_library">人格导入</button>
+      </div>
     </nav>
+    <label class="compact-nav"><span class="sr-only">观察模块</span><select id="topic-select"></select></label>
     <div class="rail-foot">
       <p id="connection" class="muted" role="status">尚未连接</p>
-      <div id="connected-actions" class="rail-actions" hidden>
-        <a id="target" target="_blank" rel="noopener" hidden>打开隔离 Alice</a>
-        <button type="button" id="bench-entry" class="quiet">测试台</button>
-        <button type="button" id="disconnect" class="quiet">断开连接</button>
-      </div>
-      <button id="exit-lab" class="quiet" type="button">退出 Alice Lab</button>
+      <details class="session-menu">
+        <summary>连接操作</summary>
+        <div id="connected-actions" class="rail-actions" hidden>
+          <a id="target" target="_blank" rel="noopener" hidden>打开隔离 Alice</a>
+          <button type="button" id="bench-entry" class="quiet">测试台</button>
+          <button type="button" id="disconnect" class="quiet">断开连接</button>
+        </div>
+        <button id="exit-lab" class="quiet" type="button">退出 Alice Lab</button>
+      </details>
     </div>
   </aside>
 
@@ -53,7 +67,7 @@
       <div id="observations"></div>
       <details id="body-controls" hidden><summary>查看已授权的记忆正文</summary>
         <form id="body-form" class="actions">
-          <label>记忆 ID<input name="id" required maxlength="160"></label>
+          <label>选择记忆<select name="id" required></select></label>
           <button>读取正文</button>
         </form><div id="body-result" class="io" hidden></div>
       </details>
