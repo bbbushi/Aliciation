@@ -594,6 +594,9 @@ fn main() {
                     api.prevent_close();bubble::collapse(window.app_handle());
                 }
             }
+            if window.label()=="bubble-actions" && matches!(event,WindowEvent::Focused(false)) {
+                bubble::dismiss_actions(window.app_handle());
+            }
             if window.label() != "main" { return; }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<Arc<Backend>>();

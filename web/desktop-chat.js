@@ -1,15 +1,15 @@
 "use strict";
-(() => {
+( () => {
   const $ = (id) => document.getElementById(id);
   const box = $("messages"), input = $("input");
   const invoke = (action, payload = null) => window.__TAURI_INTERNALS__.invoke("bubble_action", {action, payload});
   let host = {}, epoch = null, cursor = 0, initial = false, syncing = false, sending = false;
   let ready = false, activity = null, lastSync = 0, lastState = 0, composing = false;
   let uncertain = null, live = null, draftVersion = 0, epochWarning = false;
-  window.addEventListener("alice:before-dev-reload", (event) => {
+  window.addEventListener("alice:before-dev-reload",  (event) => {
     if (sending || uncertain || composing) event.preventDefault();
   });
-  window.addEventListener("alice:before-dev-reopen", (event) => {
+  window.addEventListener("alice:before-dev-reopen",  (event) => {
     if (uncertain && !sending) event.preventDefault();
   });
   let followLatest = true, followFrame = null, scrollIntentUntil = 0, scrollPointer = false, touchY = null;
@@ -18,23 +18,23 @@
   const turns = new Map();
   const views = new Map();
   const motion = new window.AliceDesktopSentenceMotion();
-  const speech = new window.AliceDesktopSpeech((reveal) => render(reveal));
+  const speech = new window.AliceDesktopSpeech( (reveal) => render(reveal));
   const setText = (node, text) => {if (node.textContent !== text) node.textContent = text;};
   const say = (text = "") => setText($("notice"), text);
   function settleRequest() {
     if (uncertain?.restoredVersion === draftVersion && input.value.trim() === uncertain.text) {
-      input.value = ""; draftVersion++;
+      input.value = ""; draftVersion++; resizeDraft();
     }
     uncertain = null;
   }
   const following = () => box.scrollHeight - box.scrollTop - box.clientHeight <= 4;
   function queueFollow() {
     if (!followLatest || followFrame !== null) return;
-    followFrame = requestAnimationFrame(() => {
+    followFrame = requestAnimationFrame( () => {
       followFrame = null;
       if (!followLatest) return;
       box.scrollTop = box.scrollHeight;
-      if (host.expanded && document.hasFocus()) invoke("read").catch(() => {});
+      if (host.expanded && document.hasFocus()) invoke("read").catch( () => {});
     });
   }
   function bottom() {
@@ -45,19 +45,101 @@
     followLatest = false; $("latest").hidden = false;
     if (followFrame !== null) {cancelAnimationFrame(followFrame);followFrame = null;}
   }
+  const panel = document.querySelector(".panel");
+  let historyOpen = false, floatingTurn = null, floatingTimer;
+  let sentMood, sentCompact, sentHeight, speakingUntil = 0, moodTimer;
+
+  const dismiss = () => invoke("collapse").catch(() => {});
+  function clearFloatingTimer() {
+    clearTimeout(floatingTimer);
+    floatingTimer = null;
+  }
+
+  function updateFloating() {
+    const compact = !!host.chat_surface && !historyOpen;
+    const showing = compact && floatingTurn !== null;
+    document.body.classList.toggle("pet-chat", !!host.chat_surface);
+    document.body.classList.toggle("history", historyOpen);
+    $("floating-turn").hidden = !showing;
+    $("composer").hidden = showing && !$("notice").textContent && !(!sending && uncertain);
+    $("history").hidden = !compact;
+    $("compose-dismiss").hidden = !compact;
+    if (!showing) return compact;
+    const {key, text} = floatingTurn;
+    const reply = speech.visible(key).at(-1) || "";
+    setText($("floating-user"), text);
+    if ($("floating-text").textContent !== reply) {
+      setText($("floating-text"), reply);
+      if (reply && host.expanded) motion.enter($("floating-text"));
+      clearFloatingTimer();
+    }
+    $("floating-wait").hidden = !!reply;
+    const complete = !!reply && !sending && !uncertain && !speech.pending(key);
+    $("float-resume").parentElement.hidden = !complete;
+    if (host.expanded && complete && !floatingTimer) {
+      const expire = () => {
+        if ($("floating-turn").matches(":hover, :focus-within")) {
+          floatingTimer = setTimeout(expire, 1000);
+          return;
+        }
+        floatingTimer = null;
+        dismiss();
+      };
+      floatingTimer = setTimeout(expire, 5400);
+    }
+    alignReplyTail();
+    return compact;
+  }
+
+  window.bubblePetLayout = ({point, side}) => {
+    document.body.dataset.petSide = side;
+    document.body.dataset.petAlign = point < 100 ? "left" : point > 215 ? "right" : "center";
+    document.body.style.setProperty("--pet-point", `${point}px`);
+    alignReplyTail();
+  };
+
+  function alignReplyTail() {
+    const point = parseFloat(document.body.style.getPropertyValue("--pet-point"));
+    if (!Number.isFinite(point) || $("floating-turn").hidden) return;
+    const reply = $("floating-reply");
+    reply.style.setProperty("--reply-point", `${point - reply.getBoundingClientRect().left}px`);
+  }
+
+  function updateMood() {
+    const remaining = speakingUntil - Date.now();
+    const mood = !host.expanded || !host.available ? ""
+      : remaining > 0 ? "speaking"
+      : sending || activity?.status === "busy" ? "thinking" : "";
+    const surface = updateFloating();
+    const compact = surface || (!host.chat_surface && !!host.chat_presentation && !!box.querySelector(".empty") &&
+      !uncertain && !sending && input.scrollHeight <= 54 && !$("notice").textContent);
+    const height = surface ? Math.ceil(panel.getBoundingClientRect().height + 12) : 158;
+    if (mood === sentMood && compact === sentCompact && height === sentHeight) return;
+    sentMood = mood;
+    sentCompact = compact;
+    sentHeight = height;
+    document.body.dataset.mood = mood;
+    document.body.classList.toggle("compact", compact);
+    setText($("chat-activity"), {thinking:"正在回复", speaking:"正在说话"}[mood] || "");
+    if (host.chat_presentation) invoke("chat_presentation", {mood, compact, height}).catch(() => {
+      if (sentMood === mood && sentCompact === compact && sentHeight === height) sentMood = undefined;
+    });
+  }
+
   function buttons() {
     // Quiet GET polling is not a user operation and must not pulse the composer.
     $("send").disabled = !ready || !host.available || !host.enabled || sending
-      || !epoch || !!epochWarning || !!uncertain || activity?.status !== "ready";
-    input.disabled = sending || !host.available || !host.enabled;
-    $("recovery").hidden = !uncertain;
+      || !epoch || !!epochWarning || !!uncertain || activity?.status !== "ready" || !input.value.trim();
+    input.disabled = !host.available || !host.enabled;
+    $("recovery").hidden = !uncertain || sending;
     $("new-request").hidden = !uncertain?.canStartNew;
     $("check").disabled = sending || syncing || activity?.status === "busy";
+    updateMood();
   }
   async function api(path, options = {}) {
     const response = await fetch(path, {...options, headers:{"X-Alice-Intent":"gui", ...options.headers}});
     if (!response.ok) {
-      const detail = await response.json().catch(() => ({}));
+      const detail = await response.json().catch( () => ({}));
       throw Object.assign(new Error(detail.error || `连接未完成（${response.status}）`), {code:detail.code, status:response.status});
     }
     return response;
@@ -71,7 +153,7 @@
   const turnKey = (turn) => `${epoch}:${turn.request_id || `turn-${turn.id}`}:${turn.role}`;
   const liveKey = () => `${epoch}:${live.requestId}:assistant`;
   function reconcile(parent, nodes) {
-    nodes.forEach((node, index) => {if (parent.childNodes[index] !== node) parent.insertBefore(node, parent.childNodes[index] || null);});
+    nodes.forEach( (node, index) => {if (parent.childNodes[index] !== node) parent.insertBefore(node, parent.childNodes[index] || null);});
     while (parent.childNodes.length > nodes.length) parent.lastChild.remove();
   }
   function turnView(key, role, parts, pending = false) {
@@ -84,7 +166,7 @@
     } else {
       if (node.className !== "assistant-turn") node.className = "assistant-turn";
       const content = parts.length ? parts : ["…"];
-      const children = content.map((text, index) => {
+      const children = content.map( (text, index) => {
         const child = node.children[index] || document.createElement("div");
         const name = `message assistant${parts.length ? "" : " pending"}`;
         if (child.className !== name) child.className = name;
@@ -125,7 +207,7 @@
   function render(reveal = null) {
     const oldTop = box.scrollTop;
     const used = new Set();
-    const nodes = [...turns.values()].sort((a,b) => a.id - b.id).filter(eligible).slice(-60).map((turn) => {
+    const nodes = [...turns.values()].sort( (a,b) => a.id - b.id).filter(eligible).slice(-60).map( (turn) => {
       const key = turnKey(turn);used.add(key);
       return turnView(key, turn.role, turn.role === "user" ? [display(turn)] : speech.visible(key));
     });
@@ -144,10 +226,17 @@
     for (const key of views.keys()) if (!used.has(key)) views.delete(key);
     if (followLatest) bottom(); else {box.scrollTop = oldTop; $("latest").hidden = false;}
     const sentence = reveal && views.get(reveal.key)?.children[reveal.index];
-    if (sentence && host.expanded) motion.enter(sentence);
+    if (sentence && host.expanded) {
+      motion.enter(sentence);
+      speakingUntil = speech.due;
+      clearTimeout(moodTimer);
+      moodTimer = setTimeout(updateMood, Math.max(0, speakingUntil - Date.now() + 10));
+    }
+    updateMood();
   }
   function reset(nextEpoch) {
     const changed = epoch && nextEpoch !== epoch;
+    floatingTurn = null; clearFloatingTimer();
     epoch = nextEpoch || null; cursor = 0; initial = false; turns.clear(); live = null;speech.clear();motion.clear();views.clear();bottom();
     clearTimeout(sourceTimer); sourceTimer = null;
     if (changed) {
@@ -163,7 +252,7 @@
     syncing = true; lastSync = Date.now(); buttons();
     const controller = new AbortController();
     syncController = controller;
-    const timeout = setTimeout(() => controller.abort(), 12000);
+    const timeout = setTimeout( () => controller.abort(), 12000);
     // This deadline covers headers and JSON bodies, only for read-only sync.
     // A chat stream itself has no such deadline and is never resent here.
     const read = async (path) => {
@@ -173,7 +262,7 @@
     };
     try {
       activity = await read("/api/chat/activity");
-      setText($("connection"), activity.status === "busy" ? "Alice 正在处理消息…" : activity.status === "ready" ? "同一段对话 · 已连接" : "Alice 正在准备或退出");
+      setText($("connection"), activity.status === "busy" ? "正在回复…" : activity.status === "ready" ? "在线" : "正在准备或退出");
       if (epoch && activity.session_epoch !== epoch) reset(activity.session_epoch);
       if (activity.status !== "ready") return;
       if (!ready || Date.now() - lastState > 30000) {
@@ -185,7 +274,7 @@
         const params = new URLSearchParams({limit:"60"});
         if (initial) params.set("after_id", String(cursor));
         if (epoch) params.set("session_epoch", epoch);
-        const sourceIds = [...turns.values()].filter((turn) => turn.source_bound && eligible(turn)).map((turn) => turn.id);
+        const sourceIds = [...turns.values()].filter( (turn) => turn.source_bound && eligible(turn)).map( (turn) => turn.id);
         if (sourceIds.length) params.set("source_turn_ids", sourceIds.slice(-100).join(","));
         const history = await read(`/api/history?${params}`);
         if (epoch && history.session_epoch !== epoch) {reset(history.session_epoch); break;}
@@ -214,8 +303,8 @@
         }
         if (Number.isSafeInteger(history.next_after_id)) cursor = Math.max(cursor, history.next_after_id);
         initial = true;
-        for (const id of [...turns.keys()].sort((a,b) => b-a).slice(100)) turns.delete(id);
-        const retained = new Set([...turns.values()].filter((turn) => turn.role === "assistant" && eligible(turn)).map(turnKey));
+        for (const id of [...turns.keys()].sort( (a,b) => b-a).slice(100)) turns.delete(id);
+        const retained = new Set([...turns.values()].filter( (turn) => turn.role === "assistant" && eligible(turn)).map(turnKey));
         if (live) retained.add(liveKey());speech.retain(retained);
         if (!history.has_more) break;
       }
@@ -235,13 +324,28 @@
       if (syncController === controller) {syncController = null; syncing = false; buttons();}
     }
   }
-  window.bubbleHostState = (state) => {
+  window.bubbleHostState =  (state) => {
     const wasExpanded = host.expanded;
     const wasMainFocused = host.main_focused;
     host = state;
+    if (state.expanded && !wasExpanded) historyOpen = !!state.pinned;
     refreshSourceExpiry();
     speech.setActive(!!state.expanded && !!state.available);
-    if (!state.expanded || !state.available) motion.clear();
+    if (!state.expanded || !state.available) {
+      clearFloatingTimer();
+      if (wasExpanded) {
+        floatingTurn = null;
+        historyOpen = !!state.pinned;
+      }
+      motion.clear();
+      clearTimeout(moodTimer);
+      speakingUntil = 0;
+    }
+    document.body.dataset.accent = state.accent || "sage";
+    const pet = state.avatar === "pet";
+    $("chat-avatar-glyph").hidden = pet;
+    $("chat-avatar-glyph").textContent = {letter:"A", orb:"●", moon:"☾", flower:"✿"}[state.avatar] || "A";
+    $("chat-avatar-image").hidden = !pet;
     if (state.main_focused && !wasMainFocused) speech.showAll();
     document.body.classList.toggle("solid", !!state.solid);
     $("pin").setAttribute("aria-pressed", String(!!state.pinned));
@@ -263,7 +367,7 @@
         let index;
         while ((index = buffer.indexOf("\n\n")) >= 0) {
           const frame = buffer.slice(0,index); buffer = buffer.slice(index+2);
-          const data = frame.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+          const data = frame.split("\n").filter( (line) => line.startsWith("data:")).map( (line) => line.slice(5).trimStart()).join("\n");
           if (!data) continue;
           const event = JSON.parse(data); onEvent(event);
           if (["done","error"].includes(event.type)) terminal = true;
@@ -274,6 +378,13 @@
       if (!terminal) throw new Error("连接中断，结果尚未确认");
     } finally {reader.releaseLock();}
   }
+  /**
+   * 该入口发起一条新请求。存在待确认请求时，先走状态或历史同步。
+   * 已决定发送后，只取消后台的历史读取，为新请求分配唯一编号。
+   * POST 失败或 SSE 断开时保留原请求及草稿版本，后续按同一身份对账。
+   * @param {string|null} [originalText] 显式新建一轮时可传入上次的文字。
+   * @returns {Promise<void>} 界面状态通过提示和气泡更新，调用者无需处理模型正文。
+   */
   async function send(originalText = null) {
     const text = typeof originalText === "string" ? originalText : input.value.trim();
     if (!text || sending || !host.available || activity?.status !== "ready" || !epoch || !ready || epochWarning || uncertain) return;
@@ -285,18 +396,19 @@
     previousSync?.abort();
     const request = {requestId:crypto.randomUUID().replaceAll("-",""), text, epoch};
     const version = draftVersion;
-    uncertain = request; sending = true; buttons(); say("正在提交…");
+    uncertain = request; sending = true; buttons(); say();
     try {
       const response = await api("/api/chat", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text:request.text,request_id:request.requestId,session_epoch:request.epoch})});
       live = {requestId:request.requestId,text:request.text,reply:"",userId:null,assistantId:null};
       bottom();
       speech.set(liveKey(), "");
       let terminalError = false;
-      await stream(response, (event) => {
+      await stream(response,  (event) => {
         if (event.session_epoch && event.session_epoch !== request.epoch) throw new Error("会话身份已经变化，请同步原请求");
         if (event.type === "start") {
-          if (draftVersion === version && input.value.trim() === request.text) {input.value = ""; draftVersion++;}
-          say("Alice 正在回复…");
+          if (host.chat_surface && !historyOpen && host.expanded) floatingTurn = {key:liveKey(), text:request.text};
+          if (draftVersion === version && input.value.trim() === request.text) {input.value = ""; draftVersion++; resizeDraft();}
+          say();
         } else if (event.type === "delta") {
           live.reply += event.text || "";
           speech.set(liveKey(), live.reply, {immediate:!!host.main_focused});
@@ -310,6 +422,7 @@
           else if (!event.assistant_turn_id) speech.set(liveKey(), event.reply || "（沉默）", {final:true});
           uncertain = null;say(!live.reply && event.assistant_turn_id ? "回复已保存，正在同步正文…" : "");
         } else if (event.type === "error") {
+          floatingTurn = null; clearFloatingTimer();
           terminalError = true; say(event.message || "这轮未完成，请先核对记录。");
         } else if (event.type === "search") {
           if (event.status !== "not_used" && event.phase !== "idle") say(event.phase === "completed"
@@ -323,6 +436,7 @@
         lastSync = 0;
       }
     } catch (error) {
+      floatingTurn = null; clearFloatingTimer();
       if (error.code === "session_changed") {reset(null); say("会话已更换，请打开主界面核对；草稿保留。");}
       else if (["busy","draining","not_ready","invalid_request","gui_only"].includes(error.code) || error.status === 400) {
         uncertain = null; live = null; say(error.message);
@@ -330,63 +444,83 @@
         if (["request_failed","request_interrupted"].includes(error.code)) request.canStartNew = true;
         say("结果尚未确认。先同步记录；“同步原请求”沿用同一请求编号，不自动重跑。");
       }
-      if (!input.value && !composing) {input.value = request.text;draftVersion++;request.restoredVersion = draftVersion;}
+      if (!input.value && !composing) {input.value = request.text;resizeDraft();draftVersion++;request.restoredVersion = draftVersion;}
     } finally {
-      sending = false; await sync(true);
+      sending = false; updateMood(); await sync(true);
       if (!uncertain && live?.assistantId && turns.has(live.assistantId)) {live = null;render();}
       buttons();
     }
   }
-  $("composer").addEventListener("submit", (event) => {event.preventDefault();send();});
-  $("chat-drag-handle").addEventListener("mousedown", (event) => {
+  function openHistory() {
+    historyOpen = true;
+    clearFloatingTimer();
+    updateMood();
+    bottom();
+    box.focus({preventScroll:true});
+  }
+  $("history").onclick = $("float-history").onclick = openHistory;
+  $("compose-dismiss").onclick = $("float-dismiss").onclick = dismiss;
+  $("float-resume").onclick = () => {
+    floatingTurn = null;
+    clearFloatingTimer();
+    updateMood();
+    input.focus({preventScroll:true});
+  };
+  new ResizeObserver(updateMood).observe(panel);
+  $("composer").addEventListener("submit",  (event) => {event.preventDefault();send();});
+  $("chat-drag-handle").addEventListener("mousedown",  (event) => {
     if (event.button !== 0 || event.target.closest("button, input, textarea, a, dialog")) return;
     event.preventDefault();
-    invoke("drag").catch((error) => say(String(error)));
+    invoke("drag").catch( (error) => say(String(error)));
   });
-  input.addEventListener("input", () => {draftVersion++;});
-  input.addEventListener("compositionstart", () => {composing = true;});
-  input.addEventListener("compositionend", () => {composing = false;});
-  document.addEventListener("keydown", (event) => {
+  function resizeDraft() {
+    input.style.height = "auto";
+    input.style.height = `${input.scrollHeight}px`;
+  }
+  input.addEventListener("input", () => {draftVersion++; resizeDraft(); buttons();});
+  input.addEventListener("compositionstart",  () => {composing = true;});
+  input.addEventListener("compositionend",  () => {composing = false;});
+  document.addEventListener("keydown",  (event) => {
     if (event.isComposing || composing || event.keyCode === 229) return;
-    if (event.key === "Escape" && !$("confirm-new").open) {event.preventDefault();invoke("collapse").catch(() => {});}
+    if (event.key === "Escape" && !$("confirm-new").open) {event.preventDefault();invoke("collapse").catch( () => {});}
     if (event.target === input && event.key === "Enter" && !event.shiftKey) {event.preventDefault();send();}
   });
   $("latest").onclick = bottom;
   // Only deliberate scrolling changes follow mode; content growth and viewport changes do not.
-  box.addEventListener("wheel", (event) => {
+  box.addEventListener("wheel",  (event) => {
     scrollIntentUntil = performance.now() + 1200;
     if (event.deltaY < 0) pauseFollowing();
   }, {passive:true});
-  box.addEventListener("touchstart", (event) => {touchY = event.touches[0]?.clientY ?? null;}, {passive:true});
-  box.addEventListener("touchmove", (event) => {
+  box.addEventListener("touchstart",  (event) => {touchY = event.touches[0]?.clientY ?? null;}, {passive:true});
+  box.addEventListener("touchmove",  (event) => {
     const next = event.touches[0]?.clientY;
     scrollIntentUntil = performance.now() + 1200;
     if (touchY !== null && next > touchY) pauseFollowing();
     touchY = next ?? null;
   }, {passive:true});
-  box.addEventListener("pointerdown", () => {scrollPointer = true;});
-  window.addEventListener("pointerup", () => {scrollPointer = false;});
-  window.addEventListener("pointercancel", () => {scrollPointer = false;});
-  box.addEventListener("keydown", (event) => {
+  box.addEventListener("pointerdown",  () => {scrollPointer = true;});
+  window.addEventListener("pointerup",  () => {scrollPointer = false;});
+  window.addEventListener("pointercancel",  () => {scrollPointer = false;});
+  box.addEventListener("keydown",  (event) => {
     if (!["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"," "].includes(event.key)) return;
     scrollIntentUntil = performance.now() + 1200;
     if (["ArrowUp","PageUp","Home"].includes(event.key) || (event.key === " " && event.shiftKey)) pauseFollowing();
   });
-  document.addEventListener("selectionchange", () => {
+  document.addEventListener("selectionchange",  () => {
     const selection = window.getSelection();
     if (selection && !selection.isCollapsed && box.contains(selection.anchorNode)) pauseFollowing();
   });
-  box.addEventListener("scroll", () => {
+  box.addEventListener("scroll",  () => {
     if (!scrollPointer && performance.now() >= scrollIntentUntil) return;
     if (following()) bottom(); else pauseFollowing();
   }, {passive:true});
   // Notices, recovery controls and window resizing can all change the visible transcript height.
   new ResizeObserver(queueFollow).observe(box);
-  $("main").onclick = () => invoke("main").catch((error) => say(String(error)));
-  $("collapse").onclick = () => invoke("collapse").catch(() => {});
-  $("settings").onclick = () => invoke("settings").catch((error) => say(String(error)));
-  $("pin").onclick = () => invoke("pin", {pinned:!host.pinned}).then((state) => {host.pinned = state.pinned; $("pin").setAttribute("aria-pressed", String(state.pinned));}).catch((error) => say(String(error)));
-  $("check").onclick = async () => {
+  $("main").onclick =  () => invoke("main").catch( (error) => say(String(error)));
+  $("collapse").onclick =  () => invoke("collapse").catch( () => {});
+  $("settings").onclick =  () => invoke("settings").catch( (error) => say(String(error)));
+  $("pin").onclick =  () => invoke("pin", {pinned:!host.pinned}).then( (state) => {host.pinned = state.pinned; $("pin").setAttribute("aria-pressed", String(state.pinned));}).catch( (error) => say(String(error)));
+  $("check").onclick =  async () => {
     await sync(true);
     const request = uncertain;
     if (!request || sending || syncing) return;
@@ -408,12 +542,12 @@
     } catch (error) {say(error.message || "暂时无法核对原请求，请稍后再试。");}
     finally {buttons();}
   };
-  $("new-request").onclick = () => $("confirm-new").showModal();
-  $("cancel-new").onclick = () => $("confirm-new").close();
-  $("accept-new").onclick = () => {
+  $("new-request").onclick =  () => $("confirm-new").showModal();
+  $("cancel-new").onclick =  () => $("confirm-new").close();
+  $("accept-new").onclick =  () => {
     $("confirm-new").close();
     if (!uncertain?.canStartNew || sending) return;
     const text = uncertain.text; uncertain = null; live = null; buttons(); send(text);
   };
-  invoke("status").then(window.bubbleHostState).catch(() => {say("请从 Alice 桌面气泡入口打开此页面。"); input.disabled = true;});
+  invoke("status").then(window.bubbleHostState).catch( () => {say("请从 Alice 桌面气泡入口打开此页面。"); input.disabled = true;});
 })();
