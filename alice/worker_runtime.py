@@ -362,9 +362,13 @@ class WorkerRuntime(WorkerReportsMixin, WorkerPermissionsMixin):
         return dict(row) if row else {'revision': 0, 'enabled': False}
 
     def _admit_locked(self, request, *, execution=False, worker=None):
+        from .conversation_mode import WORK
+
         self.service._channels.check_epoch(request.get('session_epoch'))
         if request.get('channel_id') != 'gui':
             raise ChannelError(403, 'gui_only', '协作仅供本机 GUI 使用')
+        if request.get('conversation_mode') != WORK:
+            raise ChannelError(409, 'worker_requires_work_mode', '请先切换到工作模式，再使用 Agent 协作')
         if worker is None:
             target = normalize_worker_target(request.get('worker_target'))
             if target:
@@ -397,9 +401,13 @@ class WorkerRuntime(WorkerReportsMixin, WorkerPermissionsMixin):
         return {**policy, 'worker_id': worker, 'claude_only': worker == 'claude-agent'}
 
     def validate_chat_target_locked(self, request):
+        from .conversation_mode import WORK
+
         target = normalize_worker_target(request.get('worker_target'))
         if target is None:
             return None
+        if request.get('conversation_mode') != WORK:
+            raise ChannelError(409, 'worker_requires_work_mode', '请先切换到工作模式，再使用 Agent 协作')
         task = self.ledger.task(target['task_id'], request['session_epoch'])
         worker = self._task_worker(task)
         if target['collaborator'] != worker:

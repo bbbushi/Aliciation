@@ -472,79 +472,12 @@ html[data-theme=orbit] .composer-permission .link {
   border-radius: var(--radius);
 }
 
-/* --- P2 内容发现（#orbit-page-discovery 挂 data-density=wide，orbit.js 标注） --- */
-/* 页面是唯一滚动容器（2026-11-19 排版修）：#discovery 不再定高、内层 .discovery-scroll
-   不再自滚，所有块按内容高度往下排，避免「外层滚 + 内层滚 + 行被均分压缩」三重叠。 */
-html[data-theme=orbit] #orbit-page-discovery { overflow-y: auto; }
-html[data-theme=orbit] #discovery {
-  display: flex; flex-direction: column; gap: var(--sp-4);
-  flex: 0 0 auto; height: auto; min-height: 0;
-}
-html[data-theme=orbit] #discovery .discovery-scroll {
-  display: contents;   /* 摘掉内层盒子：status/next/bound 升为页主列，不再自成 69px 滚动条 */
-  overflow: visible;
-}
-html[data-theme=orbit] .discovery-header {
-  display: flex; align-items: flex-start; gap: var(--sp-4);
-  padding-bottom: var(--sp-4); border-bottom: 1px solid var(--orbit-line-faint);
-}
-html[data-theme=orbit] .discovery-header h1 { margin: 3px 0 2px; font: 600 var(--fs-page)/1.35 var(--font); letter-spacing: .5px; }
-html[data-theme=orbit] .discovery-intro { margin: 0; color: var(--muted); font: 500 var(--fs-sub)/1.6 var(--font); }
-html[data-theme=orbit] .discovery-header .card-x { color: var(--orbit-faint); }
-/* 概览和结果双列展示，状态与提示横跨整页。 */
-html[data-theme=orbit] #discovery .orbit-body {
-  min-height: 0; display: grid; gap: var(--sp-5);
-  grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
-  grid-auto-rows: max-content; align-content: start;   /* 行高按内容，不被 stretch 均分成 120/120 */
-}
-/* 左列：行动卡 + 折叠行栈；间距压到 8，读作一组而不是七块散件 */
-html[data-theme=orbit] #discovery .orbit-body-side {
-  display: flex; flex-direction: column; gap: var(--sp-2); min-height: 0;
-}
-html[data-theme=orbit] #discovery .orbit-body-main { min-height: 0; }
-@media (max-width: 980px) { html[data-theme=orbit] #discovery .orbit-body { grid-template-columns: minmax(0, 1fr); } }
-/* 行动区与入口排 */
-html[data-theme=orbit] .discovery-overview {
-  display: flex; flex-direction: column; gap: var(--sp-3);
-  padding: var(--sp-3) var(--sp-4);
-  border: 1px solid var(--orbit-line-faint); border-radius: var(--orbit-radius-m);
-  background: #0b142280;                          /* 行动卡：与页玻璃同族、略沉一档 */
-}
-/* 修 bug：discovery.css 的 flex: 1 1 240px 是横向布局的 basis，overview 改列向后
-   变成 240px 高度，把整块撑成 309px。 */
-html[data-theme=orbit] .discovery-overview-copy { flex: 0 0 auto; }
-html[data-theme=orbit] .discovery-overview-copy #discovery-context { font: 600 var(--fs-sub)/1.6 var(--font); }
-html[data-theme=orbit] .discovery-overview .discovery-actions { gap: var(--sp-2); }
 html[data-theme=orbit] .orbit-entry-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 html[data-theme=orbit] .orbit-entry-row .btn.ghost { min-height: var(--den-ctl); font: 600 var(--fs-sub)/1.5 var(--font); }
-html[data-theme=orbit] .discovery-overview[data-enabled=on] #discovery-toggle-enabled { color: var(--accent); font-weight: 600; }  /* R3 P2-7 钩子 */
-/* 结果区（卡语言见 .orbit-card） */
-html[data-theme=orbit] .discovery-results { min-height: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
-html[data-theme=orbit] .discovery-results h2 { margin: 0; font: 600 var(--fs-section)/1.5 var(--font); }
-html[data-theme=orbit] #discovery-card-count { font: 700 11px var(--mono); color: var(--orbit-faint); margin-left: var(--sp-2); }  /* R3 P2-6 挂既有节点 */
-/* 状态与引导带（错误钩子 data-kind 以 discovery.css 实况为集成核对项） */
-html[data-theme=orbit] .discovery-status { font: 500 var(--fs-sub)/1.6 var(--font); color: var(--muted); overflow-wrap: anywhere; }
-html[data-theme=orbit] .discovery-status[data-kind=error] { color: var(--danger); }
-html[data-theme=orbit] .discovery-bound {
-  padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-left: 2px solid var(--accent);
-  border-radius: var(--radius); background: var(--accent-soft);
-  display: flex; align-items: center; gap: var(--sp-3); overflow-wrap: anywhere;
+
+html[data-theme=orbit] #discovery-cancel:not([hidden]) {
+  color: var(--warning); border-color: var(--warning); background: var(--warning-bg);
 }
-/* 运行中不伪造进度：反馈走停止按钮 warning 态 */
-html[data-theme=orbit] #discovery-cancel:not(.hidden) {
-  color: var(--warning); border: 1px solid var(--warning); background: var(--warning-bg); border-radius: var(--radius);
-}
-/* 结果空态（81/90 时刻）：虚线托盘 */
-html[data-theme=orbit] .discovery-empty {
-  display: grid; place-content: center; gap: var(--sp-2); min-height: 180px;
-  margin: 0; padding: var(--sp-6); text-align: center;
-  border: 1px dashed var(--orbit-line-faint); border-radius: var(--orbit-radius-m);
-  font: 500 var(--fs-sub)/1.7 var(--font); color: var(--muted); overflow-wrap: anywhere;
-}
-/* 左列折叠行（策略/见闻维护/活动记录）统一成抽屉行；间距已由 side gap 控制 */
-html[data-theme=orbit] #discovery .orbit-body-side > details { margin: 0; }
-html[data-theme=orbit] #discovery .orbit-body-side > details > summary { min-height: 38px; }
-html[data-theme=orbit] #discovery details > summary { overflow-wrap: anywhere; }
 
 /* --- P3 思想与探索（#orbit-page-thoughts 挂 data-density=wide） --- */
 html[data-theme=orbit] #orbit-page-thoughts #thought-settings { flex-shrink: 0; min-width: 0; gap: 16px; }
@@ -584,7 +517,7 @@ html[data-theme=orbit] .orbit-thought-column > .settings-group[open] > summary {
   html[data-theme=orbit] #orbit-page-thoughts .orbit-body { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 600px) {
-  html[data-theme=orbit] :is(#orbit-page-discovery, #orbit-page-thoughts) { --den-pad: 14px; --den-gap: 18px; }
+  html[data-theme=orbit] #orbit-page-thoughts { --den-pad: 14px; --den-gap: 18px; }
 }
 /* 行动区：运行态高亮只给「暂停」；主按钮睡眠期保持全亮（手动探索只要求 allow_paid） */
 html[data-theme=orbit] #thought-run  { min-height: var(--den-ctl); }
@@ -1246,21 +1179,6 @@ html[data-theme=orbit] .orbit-window label:has(input:checked) { color: var(--acc
 @media (prefers-reduced-motion: reduce) {
   html[data-theme=orbit] .orbit-window label:has(input:checked) { transition: none; }
 }
-/* M-07 发现开关（钩子 R3 P2-7；前置圆点一次性 pop，orbit.js animationend 摘标记） */
-html[data-theme=orbit] #discovery-toggle-enabled { transition: color var(--orbit-dur) var(--orbit-ease); }
-html[data-theme=orbit] .discovery-overview[data-enabled] #discovery-toggle-enabled::before {
-  content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 6px;
-  border-radius: 50%; background: currentColor;
-}
-html[data-theme=orbit] .discovery-overview[data-just-toggled] #discovery-toggle-enabled::before {
-  animation: orbit-badge-pop 200ms var(--orbit-ease) 1;
-}
-@media (prefers-reduced-motion: reduce) {
-  html[data-theme=orbit] #discovery-toggle-enabled { transition: none; }
-  html[data-theme=orbit] .discovery-overview[data-just-toggled] #discovery-toggle-enabled::before { animation: none; }
-}
-html[data-theme=orbit][data-motion=off] #discovery-toggle-enabled { transition: none; }
-html[data-theme=orbit][data-motion=off] .discovery-overview[data-just-toggled] #discovery-toggle-enabled::before { animation: none; }
 /* M-08 toast 生命周期（进入/退出 180ms；danger 竖条 2.4s 一次性播完静止；data-show 过桥归 orbit.js，06 核对项） */
 html[data-theme=orbit] #toast { transition: opacity var(--orbit-dur) var(--orbit-ease),
                                               bottom var(--orbit-dur) var(--orbit-ease); }   /* bottom 随 dock 收纳同步 */
@@ -1386,33 +1304,6 @@ html[data-theme=orbit] .orbit-tip {
 }
 
 /* --- §6.2 R5b：大页面旧皮重置与打磨 --- */
-/* B-01（P1）：#discovery 自带 .discovery-panel 旧皮（flex:1+2px 边框+--bg 实底）
-   在 orbit 页容器内把面板锁成 638px 高，右列内容穿框溢出约 302px——orbit 域整体重置 */
-html[data-theme=orbit] #discovery {
-  flex: none; height: auto; min-height: 0;
-  border: 0; background: transparent;
-}
-html[data-theme=orbit] #orbit-page-discovery .discovery-scroll { overflow: visible; padding: var(--sp-5) 0 0; }
-/* B-03：overview 旧规则 align-items 影响入口排 */
-html[data-theme=orbit] .discovery-overview { align-items: stretch; }
-/* B-04：页头 28px 错位（legacy padding 与 orbit 页头叠加） */
-html[data-theme=orbit] #discovery .discovery-header { padding: 0 0 var(--sp-5); }
-/* B-05：结果卡旧 margin 与 --den-gap 双距 */
-html[data-theme=orbit] .discovery-results .orbit-card { margin: 0; }
-/* B-06：状态带收成正文级提示（无边框，不与 next 行动带抢视觉）；行动带保留强调条 */
-html[data-theme=orbit] #discovery .discovery-status {
-  border: 0; background: transparent; margin: 0; padding: 0 var(--sp-1);
-  font: 500 var(--fs-sub)/1.6 var(--font); color: var(--muted);
-}
-html[data-theme=orbit] #discovery .discovery-status[data-kind=error] { color: var(--danger); }
-html[data-theme=orbit] #discovery .discovery-status[data-kind=waiting] { color: var(--warning); }
-html[data-theme=orbit] #discovery .discovery-next {
-  border: 1px solid var(--orbit-line-faint); border-left-width: 2px;
-  border-radius: var(--radius); background: #1b2e4966;
-  margin: 0; padding: 10px 12px;
-}
-html[data-theme=orbit] #discovery .discovery-next p { font: 500 var(--fs-sub)/1.6 var(--font); }
-html[data-theme=orbit] #discovery .discovery-next .btn { min-height: 32px; padding: 0 12px; font-size: var(--fs-sub); }
 /* 统一页头对齐。 */
 html[data-theme=orbit] .orbit-page-head {
   display: flex; align-items: flex-start; justify-content: space-between;
@@ -1698,7 +1589,6 @@ html[data-theme=orbit] #settings-modal :is(.qq-status.error, .discovery-status[d
   border-inline-start-color: var(--danger);
 }
 html[data-theme=orbit] #settings-modal .settings-mode { background: var(--soft); border: 1px solid var(--line); }
-html[data-theme=orbit] #settings-modal #lab-code { font-family: var(--mono); }
 
 html[data-theme=orbit] #settings-modal .settings-section
   :is(input:not([type=checkbox], [type=radio]), select, textarea) {
@@ -1902,13 +1792,3 @@ html[data-theme=orbit] .orbit-ring.is-dragging,
 html[data-theme=orbit] .orbit-ring.is-dragging * {
   user-select: none !important; -webkit-user-select: none !important;
 }
-
-/* 全息环屏内的整页深链接行（当前仅发现屏用） */
-html[data-theme=orbit] .orbit-ring-jumplink {
-  display: block; width: 100%; margin-top: 10px; padding: 9px 12px;
-  border: 1px solid var(--orbit-line-faint); border-radius: var(--radius);
-  background: transparent; color: var(--accent);
-  font: 600 var(--fs-sub)/1.5 var(--font); text-align: left; cursor: pointer;
-  transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease;
-}
-html[data-theme=orbit] .orbit-ring-jumplink:hover { color: var(--ink); border-color: var(--accent); background: #ffffff08; }

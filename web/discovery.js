@@ -8,8 +8,8 @@
 "use strict";
 (() => {
   const $ = (id) => document.getElementById(id);
-  const panel = $("discovery"), app = $("app"), trigger = $("discovery-btn"), settingsPanel = $("discovery-settings");
-  if (!panel || !app || !trigger || !settingsPanel) return;
+  const app = $("app"), settingsPanel = $("discovery-settings");
+  if (!app || !settingsPanel) return;
   // 五步 = 旧的五个分类，按原顺序。key 同时是面板的 data-discovery-settings-pane。
   const WIZARD_STEPS = [
     { key: "use", name: "使用与安排", title: "聊天时要不要查找资料？", hint: "决定 Alice 什么时候可以联网：聊天时按需查找，以及空闲时是否自动寻找。" },
@@ -19,171 +19,153 @@
     { key: "network", name: "网络与访问", title: "通过什么通道访问？", hint: "搜索服务、平台访问方式与网络路由。不确定就保持默认。" },
   ];
   const STEP_KEYS = WIZARD_STEPS.map((step) => step.key);
-  // 「去改某项」的深链目标不在某一步面板里时，落到哪一步。
-  const STEP_OF_TARGET = { "discovery-settings-box": "memory" };
-  panel.innerHTML = `
-    <div class="discovery-header">
-      <div><span class="discovery-kicker">ALICE / DISCOVER</span><h1 id="discovery-title">内容发现</h1>
-        <p class="discovery-intro">找点你感兴趣的，留着一起聊。</p></div>
-      <button id="discovery-close" class="card-x" type="button" aria-label="回到对话">×</button>
-    </div>
-    <div class="discovery-scroll">
-      <p id="discovery-status" class="discovery-status" role="status" aria-live="polite">打开后读取设置和资料。</p>
-      <p id="discovery-sharing-warning" class="discovery-status hidden" data-kind="waiting" role="status" aria-live="polite"></p>
-      <details id="discovery-learning-preview"><summary>见闻维护预览</summary><p>高价值优先保留，低价值优先遗忘；保留仍受来源期限限制。预览随新材料与实际使用更新。</p><div id="discovery-learning-items"></div></details>
-      <div class="discovery-overview"><div class="discovery-overview-copy"><p id="discovery-context">正在读取寻找范围…</p><p id="discovery-tieba-scope" class="discovery-hint hidden"></p><p id="discovery-mode" class="discovery-hint"></p><button id="discovery-toggle-enabled" class="link" type="button" data-write>开启发现</button></div><div class="discovery-actions">
-        <button id="discovery-run" class="btn primary" type="button" data-write>现在找一轮</button>
-        <button id="discovery-cancel" class="btn ghost hidden" type="button" data-write>停止这次寻找</button>
-        <button id="discovery-preferences-toggle" class="btn ghost" type="button" aria-expanded="false" aria-controls="settings-modal" aria-haspopup="dialog">平台与兴趣</button>
-        <button id="discovery-settings-open" class="link" type="button">联网搜索设置</button>
-      </div></div>
-      <div id="discovery-next" class="discovery-next hidden"><p id="discovery-next-text"></p><button id="discovery-next-action" class="btn ghost" type="button"></button></div>
-      <div id="discovery-bound" class="discovery-bound hidden"><span id="discovery-bound-text"></span>
-        <button id="discovery-go-chat" class="link" type="button">回到对话</button>
-        <button id="discovery-undiscuss" class="link" type="button" data-write>取消引用</button>
+  settingsPanel.insertAdjacentHTML("beforeend", `
+  <div id="discovery-preferences" class="discovery-controls hidden">
+    <div class="discovery-preferences-head"><h2 id="discovery-settings-scope-title">平台与兴趣</h2></div>
+    <p class="discovery-hint discovery-preferences-note">平台与兴趣在操作时就会保存。兴趣还没点「添加兴趣」或「保存兴趣」就离开这一步，这次修改会放弃。</p>
+    <details id="discovery-platforms-box" class="discovery-box" open><summary>平台访问</summary>
+      <p id="discovery-settings-platforms" class="discovery-hint">尚未读取平台状态。</p>
+      <p class="discovery-hint">默认查询使用已开放的全网入口。要使用全网，先开启全网并确认搜索服务许可；也可限定到已开放的平台。</p>
+      <div id="discovery-platforms"><p class="discovery-hint">正在等待读取…</p></div>
+    </details>
+    <details id="discovery-interests-box" class="discovery-box" open><summary>兴趣主题</summary>
+      <form id="discovery-interest-form" class="discovery-form">
+        <label class="discovery-field">想了解什么<input id="discovery-interest-topic" type="text" maxlength="80" placeholder="例如：游戏、手柄、独立游戏叙事" required></label>
+        <label class="discovery-check"><input id="discovery-interest-external" type="checkbox"><span>允许用这个主题及补充方向，在已开放的平台和搜索服务中搜索</span></label>
+        <details id="discovery-interest-forums-box" class="discovery-setting-fold"><summary>优先在哪些吧找（可选）</summary>
+          <div class="discovery-scope-fields">
+            <label class="discovery-field">优先吧名<textarea id="discovery-interest-forums" rows="3" placeholder="每行一个准确吧名；留空不设优先吧" aria-describedby="discovery-interest-forums-hint" disabled></textarea></label>
+            <p id="discovery-interest-forums-hint" class="discovery-hint">先尝试这些吧的候选，没有合适内容时可以找其他吧；当前不是完整吧内检索。每行填写一个与平台显示一致的吧名，保留末尾的“吧”和名字中的逗号。</p>
+            <div class="discovery-actions"><button id="discovery-forum-check" class="btn ghost" type="button" data-write>检测吧名</button></div>
+            <p class="discovery-hint">检测只访问贴吧公开入口，不调用模型、不保存兴趣，也不会开启自动寻找；会计入网络额度。新增的吧名需检测确认有公开帖子后再保存。</p>
+            <div id="discovery-forum-check-results" class="discovery-forum-check-results" role="status" aria-live="polite"></div>
+          </div>
+        </details>
+        <details id="discovery-interest-options" class="discovery-setting-fold"><summary>补充方向与启用状态（可选）</summary>
+          <label class="discovery-field">补充方向<textarea id="discovery-interest-summary" rows="2" maxlength="240" placeholder="留空就按上面的主题寻找"></textarea></label>
+          <label class="discovery-check"><input id="discovery-interest-enabled" type="checkbox" checked><span>启用这个兴趣</span></label>
+        </details>
+        <div class="discovery-actions"><button id="discovery-interest-save" class="btn primary" type="submit" data-write>添加兴趣</button>
+          <button id="discovery-interest-reset" class="link hidden" type="button">取消编辑</button></div>
+        <p id="discovery-interest-draft" class="discovery-draft hidden"></p>
+      </form>
+      <div id="discovery-interests"></div>
+    </details>
+  </div>
+  <div id="discovery-settings-box">
+    <form id="discovery-settings-form" class="discovery-form">
+      <label class="discovery-switch"><input id="discovery-enabled" type="checkbox" role="switch"><span>允许内容访问</span><span class="discovery-switch-track" aria-hidden="true"></span></label>
+      <div id="discovery-chat-options" class="discovery-setting-group">
+        <label class="discovery-switch"><input id="discovery-chat-search" type="checkbox" role="switch"><span>聊天时按需查找<small>允许 Alice 为回答查找相关资料。</small></span><span class="discovery-switch-track" aria-hidden="true"></span></label>
+        <details class="discovery-setting-fold"><summary>聊天查找的工作量与等待时间</summary><div id="discovery-chat-limits" class="discovery-policy-grid"></div></details>
       </div>
-      <div class="discovery-grid">
-        <div id="discovery-preferences" class="discovery-controls hidden">
-          <div class="discovery-preferences-head"><h2 id="discovery-settings-scope-title">平台与兴趣</h2></div>
-          <p class="discovery-hint discovery-preferences-note">平台与兴趣在操作时就会保存。兴趣还没点「添加兴趣」或「保存兴趣」就离开这一步，这次修改会放弃。</p>
-          <details id="discovery-platforms-box" class="discovery-box" open><summary>平台访问</summary>
-            <p id="discovery-settings-platforms" class="discovery-hint">尚未读取平台状态。</p>
-            <p class="discovery-hint">默认查询使用已开放的全网入口。要使用全网，先开启全网并确认搜索服务许可；也可限定到已开放的平台。</p>
-            <div id="discovery-platforms"><p class="discovery-hint">正在等待读取…</p></div>
-          </details>
-          <details id="discovery-interests-box" class="discovery-box" open><summary>兴趣主题</summary>
-            <form id="discovery-interest-form" class="discovery-form">
-              <label class="discovery-field">想了解什么<input id="discovery-interest-topic" type="text" maxlength="80" placeholder="例如：游戏、手柄、独立游戏叙事" required></label>
-              <label class="discovery-check"><input id="discovery-interest-external" type="checkbox"><span>允许用这个主题及补充方向，在已开放的平台和搜索服务中搜索</span></label>
-              <details id="discovery-interest-forums-box" class="discovery-setting-fold"><summary>优先在哪些吧找（可选）</summary>
-                <div class="discovery-scope-fields">
-                  <label class="discovery-field">优先吧名<textarea id="discovery-interest-forums" rows="3" placeholder="每行一个准确吧名；留空不设优先吧" aria-describedby="discovery-interest-forums-hint" disabled></textarea></label>
-                  <p id="discovery-interest-forums-hint" class="discovery-hint">先尝试这些吧的候选，没有合适内容时可以找其他吧；当前不是完整吧内检索。每行填写一个与平台显示一致的吧名，保留末尾的“吧”和名字中的逗号。</p>
-                  <div class="discovery-actions"><button id="discovery-forum-check" class="btn ghost" type="button" data-write>检测吧名</button></div>
-                  <p class="discovery-hint">检测只访问贴吧公开入口，不调用模型、不保存兴趣，也不会开启自动寻找；会计入网络额度。新增的吧名需检测确认有公开帖子后再保存。</p>
-                  <div id="discovery-forum-check-results" class="discovery-forum-check-results" role="status" aria-live="polite"></div>
-                </div>
-              </details>
-              <details id="discovery-interest-options" class="discovery-setting-fold"><summary>补充方向与启用状态（可选）</summary>
-                <label class="discovery-field">补充方向<textarea id="discovery-interest-summary" rows="2" maxlength="240" placeholder="留空就按上面的主题寻找"></textarea></label>
-                <label class="discovery-check"><input id="discovery-interest-enabled" type="checkbox" checked><span>启用这个兴趣</span></label>
-              </details>
-              <div class="discovery-actions"><button id="discovery-interest-save" class="btn primary" type="submit" data-write>添加兴趣</button>
-                <button id="discovery-interest-reset" class="link hidden" type="button">取消编辑</button></div>
-              <p id="discovery-interest-draft" class="discovery-draft hidden"></p>
-            </form>
-            <div id="discovery-interests"></div>
-          </details>
-          <div id="discovery-settings-box">
-            <form id="discovery-settings-form" class="discovery-form">
-              <label class="discovery-switch"><input id="discovery-enabled" type="checkbox" role="switch"><span>允许内容访问</span><span class="discovery-switch-track" aria-hidden="true"></span></label>
-              <div id="discovery-chat-options" class="discovery-setting-group">
-                <label class="discovery-switch"><input id="discovery-chat-search" type="checkbox" role="switch"><span>聊天时按需查找<small>允许 Alice 为回答查找相关资料。</small></span><span class="discovery-switch-track" aria-hidden="true"></span></label>
-                <details class="discovery-setting-fold"><summary>聊天查找的工作量与等待时间</summary><div id="discovery-chat-limits" class="discovery-policy-grid"></div></details>
-              </div>
-              <div id="discovery-autonomous-hint" class="discovery-setting-group hidden">
-                <p class="discovery-hint">思想与探索统一安排自主寻找。此处管理平台与资料许可，仍可手动找一轮。</p>
-                <button id="discovery-open-thoughts" class="link" type="button">前往思想与探索</button>
-              </div>
-              <div id="discovery-activity-options" class="discovery-setting-group">
-                <label class="discovery-switch"><input id="discovery-background" type="checkbox" role="switch"><span>空闲时按兴趣自动寻找<small>Alice 保持运行时，关闭网页后也会继续。</small></span><span class="discovery-switch-track" aria-hidden="true"></span></label>
-                <fieldset class="discovery-time-fields">
-                  <legend>运行时段 <span>北京时间</span></legend>
-                  <div class="discovery-pair"><label class="discovery-field">开始时间<input id="discovery-start" type="time" required></label>
-                    <label class="discovery-field">结束时间<input id="discovery-end" type="time" required></label></div>
-                  <p class="discovery-hint">起止时间相同表示全天。</p>
-                </fieldset>
-                <details class="discovery-setting-fold"><summary>活动节奏与库存目标</summary><div id="discovery-rhythm-settings" class="discovery-policy-grid"></div></details>
-              </div>
-              <label class="discovery-switch discovery-setting-group"><input id="discovery-paid" type="checkbox" role="switch"><span>允许后台模型选题与整理<small>使用已配置的模型，可能产生费用，受每日请求额度约束。</small></span><span class="discovery-switch-track" aria-hidden="true"></span></label>
-              <details id="discovery-tieba-scope-box" class="discovery-policy-section"><summary>贴吧回帖阅读</summary>
-                <div class="discovery-scope-fields">
-                  <label class="discovery-switch"><input id="discovery-tieba-read-replies" type="checkbox" role="switch" disabled><span>按楼层翻页读取公开回帖</span><span class="discovery-switch-track" aria-hidden="true"></span></label>
-                  <label class="discovery-switch"><input id="discovery-tieba-read-nested" type="checkbox" role="switch" disabled><span>读取附带的楼中楼节选</span><span class="discovery-switch-track" aria-hidden="true"></span></label>
-                  <div class="discovery-pair">
-                    <label class="discovery-field">每帖回复总量（含楼中楼）<input id="discovery-tieba-reply-limit" type="number" min="1" step="1" aria-describedby="discovery-tieba-replies-hint" disabled></label>
-                    <label class="discovery-field">每帖文字额度（字符）<input id="discovery-tieba-text-limit" type="number" min="80" step="1" aria-describedby="discovery-tieba-replies-hint" disabled></label>
-                  </div>
-                  <details class="discovery-setting-fold"><summary>阅读范围与额度说明</summary><p id="discovery-tieba-replies-hint" class="discovery-hint">建议从 200 条回帖和 30,000 字符开始。主帖不占回帖条数，楼中楼只读取所附节选。按楼层读取文字，达到条数、文字或网络额度即停止。额度越高，耗时和上下文用量可能越多。</p></details>
-                  <p id="discovery-tieba-scope-support" class="discovery-hint">等待当前服务提供回帖设置。</p>
-                  <p class="discovery-hint discovery-scope-notice">保存范围后，不再符合范围的旧资料及相关引用可能停用；已经失效的资料不会因重新放宽范围而恢复。</p>
-                </div>
-              </details>
-              <details class="discovery-policy-section discovery-daily-section"><summary>每日额度</summary>
-                <p class="discovery-hint">所有开放平台共用这些额度。</p>
-                <div id="discovery-daily-limits" class="discovery-daily-layout"></div>
-                <p class="discovery-hint">模型额度按请求次数计算。已发出但取消的请求也可能计费。</p>
-              </details>
-              <div id="discovery-interest-learning" class="discovery-setting-group discovery-settings-interest-learning">
-                <label class="discovery-switch"><input id="discovery-chat-interests" type="checkbox" role="switch"><span>从聊天中整理兴趣<small>依据你的表达整理，可查看、纠正或停用。此项随向导最后一步保存。</small></span><span class="discovery-switch-track" aria-hidden="true"></span></label>
-              </div>
-              <div id="discovery-memory-options" class="discovery-setting-group">
-                <label class="discovery-switch"><input id="discovery-remember-observations" type="checkbox" role="switch"><span>保存带出处的见闻<small>择要保留，按价值与实际使用复核。</small></span><span class="discovery-switch-track" aria-hidden="true"></span></label>
-                <label class="discovery-switch"><input id="discovery-share-qq" type="checkbox" role="switch"><span>本人 QQ 私聊可查找和使用资料<small>仅用于对话回复。查找还需开启聊天查找，与网页共用平台和额度。</small></span><span class="discovery-switch-track" aria-hidden="true"></span></label>
-              </div>
-              <details class="discovery-policy-section"><summary>资料、兴趣与对话容量</summary>
-                <p class="discovery-hint">容量设为 0 表示不允许对应内容，勾选“不限”则不设该项容量。</p>
-                <p id="discovery-storage-usage" class="discovery-hint">尚未读取来源内容池用量。</p>
-                <div id="discovery-capacity-settings" class="discovery-policy-grid"></div>
-              </details>
-              <details class="discovery-policy-section"><summary>资料保留、冷却与讨论时间</summary>
-                <p class="discovery-hint">各项时间须大于 0。实际保留时间也受来源的使用许可约束；修改设置不会自动恢复已失效的资料。</p>
-                <div id="discovery-retention-settings" class="discovery-policy-grid"></div>
-              </details>
-              <details class="discovery-policy-section"><summary>高级：每次任务的工作量与等待时间</summary>
-                <p class="discovery-hint">这里决定一次任务取多少材料、等多久，以及单次响应可读取的大小；不会增加每日额度。结果数量还受平台单页能力限制。</p>
-                <div id="discovery-execution-settings" class="discovery-policy-grid"></div>
-              </details>
-              <div id="discovery-network-fields" class="discovery-setting-stack">
-                <div class="discovery-setting-group">
-                  <div class="discovery-setting-row">
-                    <div><label for="discovery-network-mode">网络路由</label><p id="discovery-network-hint" class="discovery-hint">当前服务尚未提供网络路由设置。</p></div>
-                    <select id="discovery-network-mode" aria-describedby="discovery-network-hint" required disabled><option value="" disabled>等待服务提供设置</option><option value="system">跟随系统 HTTP 代理</option><option value="direct">直接连接</option></select>
-                  </div>
-                  <details class="discovery-setting-fold"><summary>路由适用范围</summary><p class="discovery-hint">跟随系统时使用本机配置的 HTTP 代理。模型和自定义 SearXNG 沿用各自的路由。</p></details>
-                </div>
-                <div class="discovery-setting-group discovery-route-group">
-                  <h4>平台访问方式</h4>
-                  <div class="discovery-setting-row">
-                    <div><label for="discovery-bilibili-access">B站</label><p id="discovery-bilibili-hint" class="discovery-hint"></p></div>
-                    <select id="discovery-bilibili-access" aria-describedby="discovery-bilibili-hint" disabled><option value="native">B站原生入口</option><option value="browser">独立本机浏览器</option><option value="third_party">第三方搜索服务</option></select>
-                  </div>
-                  <div class="discovery-setting-row">
-                    <div><label for="discovery-zhihu-access">知乎</label><p id="discovery-zhihu-hint" class="discovery-hint"></p></div>
-                    <select id="discovery-zhihu-access" aria-describedby="discovery-zhihu-hint" disabled><option value="browser">独立本机浏览器</option><option value="third_party">第三方搜索服务</option></select>
-                  </div>
-                  <div class="discovery-setting-row">
-                    <div><label for="discovery-tieba-access">贴吧</label><p id="discovery-tieba-hint" class="discovery-hint"></p></div>
-                    <select id="discovery-tieba-access" aria-describedby="discovery-tieba-hint" required disabled><option value="" disabled>等待服务提供设置</option><option value="native">贴吧原生入口</option><option value="third_party">第三方搜索服务</option></select>
-                  </div>
-                </div>
-                <div class="discovery-setting-group">
-                  <div class="discovery-setting-row">
-                    <div><label for="discovery-provider">第三方搜索服务</label><p id="discovery-provider-hint" class="discovery-hint"></p></div>
-                    <select id="discovery-provider" aria-describedby="discovery-provider-hint"><option value="native">默认入口（全网 Bing／平台原生）</option><option value="bing_rss">Bing RSS（免费，无需密钥）</option><option value="brave">Brave 搜索服务</option><option value="searxng">SearXNG 搜索服务</option></select>
-                  </div>
-                  <div class="discovery-provider-config">
-                    <label id="discovery-endpoint-field" class="discovery-field hidden">服务地址<input id="discovery-endpoint" type="url" maxlength="1024" autocomplete="off" spellcheck="false" placeholder="https://搜索服务地址"></label>
-                    <label id="discovery-engines-field" class="discovery-field hidden">搜索引擎（英文逗号分隔）<input id="discovery-engines" type="text" maxlength="8192" autocomplete="off" spellcheck="false" placeholder="duckduckgo"></label>
-                    <label id="discovery-key-field" class="discovery-field hidden">Brave 搜索密钥<input id="discovery-key" type="password" maxlength="512" autocomplete="new-password" placeholder="留空保留现有密钥" aria-describedby="discovery-key-state"></label>
-                    <p id="discovery-key-state" class="discovery-hint hidden"></p>
-                    <label id="discovery-clear-key-field" class="discovery-check hidden"><input id="discovery-clear-key" type="checkbox"><span>移除已保存的 Brave 密钥</span></label>
-                  </div>
-                </div>
-              </div>
-            </form>
+      <div id="discovery-autonomous-hint" class="discovery-setting-group hidden">
+        <p class="discovery-hint">思想与探索统一安排自主寻找。此处管理平台与资料许可，仍可手动找一轮。</p>
+        <button id="discovery-open-thoughts" class="link" type="button">前往思想与探索</button>
+      </div>
+      <div id="discovery-activity-options" class="discovery-setting-group">
+        <label class="discovery-switch"><input id="discovery-background" type="checkbox" role="switch"><span>空闲时按兴趣自动寻找<small>Alice 保持运行时，关闭网页后也会继续。</small></span><span class="discovery-switch-track" aria-hidden="true"></span></label>
+        <fieldset class="discovery-time-fields">
+          <legend>运行时段 <span>北京时间</span></legend>
+          <div class="discovery-pair"><label class="discovery-field">开始时间<input id="discovery-start" type="time" required></label>
+            <label class="discovery-field">结束时间<input id="discovery-end" type="time" required></label></div>
+          <p class="discovery-hint">起止时间相同表示全天。</p>
+        </fieldset>
+        <details class="discovery-setting-fold"><summary>活动节奏与库存目标</summary><div id="discovery-rhythm-settings" class="discovery-policy-grid"></div></details>
+      </div>
+      <label class="discovery-switch discovery-setting-group"><input id="discovery-paid" type="checkbox" role="switch"><span>允许后台模型选题与整理<small>使用已配置的模型，可能产生费用，受每日请求额度约束。</small></span><span class="discovery-switch-track" aria-hidden="true"></span></label>
+      <details id="discovery-tieba-scope-box" class="discovery-policy-section"><summary>贴吧回帖阅读</summary>
+        <div class="discovery-scope-fields">
+          <label class="discovery-switch"><input id="discovery-tieba-read-replies" type="checkbox" role="switch" disabled><span>按楼层翻页读取公开回帖</span><span class="discovery-switch-track" aria-hidden="true"></span></label>
+          <label class="discovery-switch"><input id="discovery-tieba-read-nested" type="checkbox" role="switch" disabled><span>读取附带的楼中楼节选</span><span class="discovery-switch-track" aria-hidden="true"></span></label>
+          <div class="discovery-pair">
+            <label class="discovery-field">每帖回复总量（含楼中楼）<input id="discovery-tieba-reply-limit" type="number" min="1" step="1" aria-describedby="discovery-tieba-replies-hint" disabled></label>
+            <label class="discovery-field">每帖文字额度（字符）<input id="discovery-tieba-text-limit" type="number" min="80" step="1" aria-describedby="discovery-tieba-replies-hint" disabled></label>
+          </div>
+          <details class="discovery-setting-fold"><summary>阅读范围与额度说明</summary><p id="discovery-tieba-replies-hint" class="discovery-hint">建议从 200 条回帖和 30,000 字符开始。主帖不占回帖条数，楼中楼只读取所附节选。按楼层读取文字，达到条数、文字或网络额度即停止。额度越高，耗时和上下文用量可能越多。</p></details>
+          <p id="discovery-tieba-scope-support" class="discovery-hint">等待当前服务提供回帖设置。</p>
+          <p class="discovery-hint discovery-scope-notice">保存范围后，不再符合范围的旧资料及相关引用可能停用；已经失效的资料不会因重新放宽范围而恢复。</p>
+        </div>
+      </details>
+      <details class="discovery-policy-section discovery-daily-section"><summary>每日额度</summary>
+        <p class="discovery-hint">所有开放平台共用这些额度。</p>
+        <div id="discovery-daily-limits" class="discovery-daily-layout"></div>
+        <p class="discovery-hint">模型额度按请求次数计算。已发出但取消的请求也可能计费。</p>
+      </details>
+      <div id="discovery-interest-learning" class="discovery-setting-group discovery-settings-interest-learning">
+        <label class="discovery-switch"><input id="discovery-chat-interests" type="checkbox" role="switch"><span>从聊天中整理兴趣<small>依据你的表达整理，可查看、纠正或停用。此项随向导最后一步保存。</small></span><span class="discovery-switch-track" aria-hidden="true"></span></label>
+      </div>
+      <div id="discovery-memory-options" class="discovery-setting-group">
+        <label class="discovery-switch"><input id="discovery-remember-observations" type="checkbox" role="switch"><span>保存带出处的见闻<small>择要保留，按价值与实际使用复核。</small></span><span class="discovery-switch-track" aria-hidden="true"></span></label>
+        <label class="discovery-switch"><input id="discovery-share-qq" type="checkbox" role="switch"><span>本人 QQ 私聊可查找和使用资料<small>仅用于对话回复。查找还需开启聊天查找，与网页共用平台和额度。</small></span><span class="discovery-switch-track" aria-hidden="true"></span></label>
+      </div>
+      <details class="discovery-policy-section"><summary>资料、兴趣与对话容量</summary>
+        <p class="discovery-hint">容量设为 0 表示不允许对应内容，勾选“不限”则不设该项容量。</p>
+        <div id="discovery-capacity-settings" class="discovery-policy-grid"></div>
+      </details>
+      <details class="discovery-policy-section"><summary>资料保留、冷却与讨论时间</summary>
+        <p class="discovery-hint">各项时间须大于 0。实际保留时间也受来源的使用许可约束；修改设置不会自动恢复已失效的资料。</p>
+        <div id="discovery-retention-settings" class="discovery-policy-grid"></div>
+      </details>
+      <details class="discovery-policy-section"><summary>高级：每次任务的工作量与等待时间</summary>
+        <p class="discovery-hint">这里决定一次任务取多少材料、等多久，以及单次响应可读取的大小；不会增加每日额度。结果数量还受平台单页能力限制。</p>
+        <div id="discovery-execution-settings" class="discovery-policy-grid"></div>
+      </details>
+      <div id="discovery-network-fields" class="discovery-setting-stack">
+        <div class="discovery-setting-group">
+          <div class="discovery-setting-row">
+            <div><label for="discovery-network-mode">网络路由</label><p id="discovery-network-hint" class="discovery-hint">当前服务尚未提供网络路由设置。</p></div>
+            <select id="discovery-network-mode" aria-describedby="discovery-network-hint" required disabled><option value="" disabled>等待服务提供设置</option><option value="system">跟随系统 HTTP 代理</option><option value="direct">直接连接</option></select>
+          </div>
+          <details class="discovery-setting-fold"><summary>路由适用范围</summary><p class="discovery-hint">跟随系统时使用本机配置的 HTTP 代理。模型和自定义 SearXNG 沿用各自的路由。</p></details>
+        </div>
+        <div class="discovery-setting-group discovery-route-group">
+          <h4>平台访问方式</h4>
+          <div class="discovery-setting-row">
+            <div><label for="discovery-bilibili-access">B站</label><p id="discovery-bilibili-hint" class="discovery-hint"></p></div>
+            <select id="discovery-bilibili-access" aria-describedby="discovery-bilibili-hint" disabled><option value="native">B站原生入口</option><option value="browser">独立本机浏览器</option><option value="third_party">第三方搜索服务</option></select>
+          </div>
+          <div class="discovery-setting-row">
+            <div><label for="discovery-zhihu-access">知乎</label><p id="discovery-zhihu-hint" class="discovery-hint"></p></div>
+            <select id="discovery-zhihu-access" aria-describedby="discovery-zhihu-hint" disabled><option value="browser">独立本机浏览器</option><option value="third_party">第三方搜索服务</option></select>
+          </div>
+          <div class="discovery-setting-row">
+            <div><label for="discovery-tieba-access">贴吧</label><p id="discovery-tieba-hint" class="discovery-hint"></p></div>
+            <select id="discovery-tieba-access" aria-describedby="discovery-tieba-hint" required disabled><option value="" disabled>等待服务提供设置</option><option value="native">贴吧原生入口</option><option value="third_party">第三方搜索服务</option></select>
           </div>
         </div>
-        <section class="discovery-results" aria-labelledby="discovery-results-title">
-          <div class="discovery-results-head"><h2 id="discovery-results-title">找到的资料</h2><p id="discovery-card-count" class="discovery-hint"></p></div>
-          <p class="discovery-hint">原文说法与 Alice 的暂时判断分开保留。资料会到期；没有新发现时，也可以什么都不带回。</p>
-          <div id="discovery-cards"><p class="discovery-empty">开放平台并添加兴趣后，这里会出现可继续聊的材料。</p></div>
-          <details class="discovery-task"><summary>活动记录与用量</summary><p id="discovery-task" class="discovery-hint">尚未读取。</p><p id="discovery-budget" class="discovery-hint">尚未读取今日使用情况。</p><button id="discovery-refresh" class="btn ghost" type="button">刷新状态</button><ol id="discovery-recent"></ol></details>
-        </section>
+        <div class="discovery-setting-group">
+          <div class="discovery-setting-row">
+            <div><label for="discovery-provider">第三方搜索服务</label><p id="discovery-provider-hint" class="discovery-hint"></p></div>
+            <select id="discovery-provider" aria-describedby="discovery-provider-hint"><option value="native">默认入口（全网 Bing／平台原生）</option><option value="bing_rss">Bing RSS（免费，无需密钥）</option><option value="brave">Brave 搜索服务</option><option value="searxng">SearXNG 搜索服务</option></select>
+          </div>
+          <div class="discovery-provider-config">
+            <label id="discovery-endpoint-field" class="discovery-field hidden">服务地址<input id="discovery-endpoint" type="url" maxlength="1024" autocomplete="off" spellcheck="false" placeholder="https://搜索服务地址"></label>
+            <label id="discovery-engines-field" class="discovery-field hidden">搜索引擎（英文逗号分隔）<input id="discovery-engines" type="text" maxlength="8192" autocomplete="off" spellcheck="false" placeholder="duckduckgo"></label>
+            <label id="discovery-key-field" class="discovery-field hidden">Brave 搜索密钥<input id="discovery-key" type="password" maxlength="512" autocomplete="new-password" placeholder="留空保留现有密钥" aria-describedby="discovery-key-state"></label>
+            <p id="discovery-key-state" class="discovery-hint hidden"></p>
+            <label id="discovery-clear-key-field" class="discovery-check hidden"><input id="discovery-clear-key" type="checkbox"><span>移除已保存的 Brave 密钥</span></label>
+          </div>
+        </div>
       </div>
-    </div>`;
-  // Keep original controls and form owners; the interest editor saves separately.
-  settingsPanel.append($("discovery-settings-box"));
+    </form>
+  </div>
+  <div id="discovery-operations">
+    <p id="discovery-sharing-warning" class="discovery-hint hidden" data-kind="waiting" role="status"></p>
+    <div class="discovery-actions">
+      <button id="discovery-run" class="btn ghost" type="button" data-write>现在找一轮</button>
+      <button id="discovery-cancel" class="btn ghost" type="button" data-write hidden>停止这次寻找</button>
+      <button id="discovery-open-lab" class="link" type="button">在 Alice Lab 查看资料与活动</button>
+    </div>
+    <p id="discovery-run-hint" class="discovery-hint"></p>
+    <p id="discovery-lab-status" class="discovery-hint" role="status"></p>
+    <details id="discovery-material-controls" class="discovery-setting-fold" hidden>
+      <summary>管理找到的资料</summary>
+      <label class="discovery-field">选择资料<select id="discovery-material" data-write></select></label>
+      <p id="discovery-material-hint" class="discovery-hint"></p>
+      <div id="discovery-material-actions" class="discovery-actions"></div>
+    </details>
+  </div>`);
   buildSettingsLayout();
 
   function buildSettingsLayout() {
@@ -239,7 +221,7 @@
     pane("network").append($("discovery-network-fields"), $("discovery-tieba-scope-box"), policy("discovery-execution-settings"));
     // 表单元素只留下来给控件当归属（控件靠 form 属性关联），本身不占位置。
     form.replaceChildren(); form.hidden = true;
-    box.replaceChildren(masterCard, masterHint, cost, form, wizardBox);
+    box.replaceChildren(masterCard, masterHint, cost, form, wizardBox, $("discovery-operations"));
   }
 
   // This is a notice beside the existing composer, not a second chat or send path.
@@ -252,25 +234,23 @@
   composerNotice.append(composerText, composerCancel);
   $("chat").querySelector("footer").prepend(composerNotice);
 
-  let opened = false, settingsOpened = false, working = false, generation = 0, timer = null, controller = null;
+  let settingsOpened = false, working = false, generation = 0, timer = null, controller = null;
   let snapshot = null, dataset = null, fresh = false, settingsRevision = null;
   // 向导进行中 wizard 非空：表单里的值是尚未落盘的草稿，轮询不得覆盖。
   let wizard = null;
   let interestDirty = false, interestRevision = null, editingInterest = null, stopped = false;
-  let interestEdit = 0, settingsSection = "use";
+  let interestEdit = 0;
   let editingPreferredForums = [], forumCheckSignature = "";
-  let platformSignature = "", interestSignature = "", cardSignature = "";
+  let platformSignature = "", interestSignature = "", cardSignature = "", materialActionSignature = null;
   let pendingDiscussion = null, discussionTimer = null;
   const activeStates = new Set(["queued", "starting", "running", "planning", "searching", "reading", "synthesizing", "committing", "cancelling", "draining"]);
   const isSearching = () => activeStates.has(snapshot?.task?.state);
   const taskLabels = { idle: "等待下一次合格活动", queued: "等待开始", starting: "正在准备", running: "正在寻找", plan: "正在选择角度", search: "正在寻找材料", read: "正在读取内容", interpret: "正在整理材料与看法", bili_search: "正在准备 B站搜索", bili_read: "正在准备读取视频信息", bili_http: "正在访问 B站公开接口", planning: "正在选择角度", searching: "正在寻找材料", reading: "正在读取内容", synthesizing: "正在整理材料与看法", committing: "正在保存资料", completed: "本次寻找已完成", succeeded: "本次寻找已完成", skipped: "本次未继续寻找", cancelled: "本次已停止", cancelling: "正在停止", draining: "正在收回本次任务", failed: "本次寻找未完成", unavailable: "发现服务暂不可用", interrupted: "本次寻找已中断" };
-  const biliStages = { device: "匿名设备准备", wbi_keys: "搜索参数准备", search: "视频搜索", video_info: "视频信息读取" };
-  taskLabels.tieba_forum_check = "正在检测吧名";
-  taskLabels.tieba_page = "正在读取贴吧楼层与回复";
-  taskLabels.reflect = "正在消化见闻与修订看法";
-  taskLabels.browser_search = "正在通过独立浏览器搜索";
-  taskLabels.browser_read = "正在读取指定页面正文";
-  taskLabels.browser_resource = "正在加载获准的浏览器资源";
+  Object.assign(taskLabels, {
+    tieba_forum_check: "正在检测吧名", tieba_page: "正在读取贴吧楼层与回复",
+    reflect: "正在消化见闻与修订看法", browser_search: "正在通过独立浏览器搜索",
+    browser_read: "正在读取指定页面正文", browser_resource: "正在加载获准的浏览器资源",
+  });
   const reasons = { disabled: "自主发现尚未开启", outside_window: "当前不在活动时段", foreground_busy: "先等当前聊天结束", stock_sufficient: "已有足够的新资料", no_new_material: "本轮没有新增资料", search_no_candidates: "搜索已返回，但没有可读取的页面或帖子候选，尚未进入正文阅读", no_selected_material: "已读取材料，本轮未选入资料卡", quota_exhausted: "今日额度已经用完", source_revoked: "来源许可已关闭", cancelled: "本次任务已停止", no_platforms: "还没有开放平台", no_interests: "还没有可用于寻找内容的兴趣", no_credentials: "所选服务还没有配置可用凭据", timeout: "本次寻找达到时间限制" };
   const policyFields = [
     { key: "daily_queries", label: "每日查询次数", group: "daily", integer: true, nullable: true, shortLabel: "查询次数", unit: "次" },
@@ -324,39 +304,9 @@
   function stamp(value) { const n = time(value); return n ? new Date(n).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) : "未记录"; }
   function expired(card) { return !!time(card.expires_at) && time(card.expires_at) <= Date.now(); }
   function stateLabel(value) { return taskLabels[value] || "正在更新活动状态"; }
-  function searchSummaryLabel(value) {
-    if (!value || value.kind !== "search_results" || value.stage !== "search") return "";
-    const platforms = { web: "全网", wikipedia: "维基百科", bilibili: "B站", zhihu: "知乎", tieba: "贴吧" };
-    const providers = { native: "站内搜索", browser: "独立浏览器", bing_rss: "Bing RSS", brave: "Brave", searxng: "SearXNG" };
-    const counts = ["received", "accepted", "returned", "rejected", "duplicates", "unsupported"];
-    if (!has(platforms, value.platform) || !has(providers, value.provider)
-        || counts.some((key) => !Number.isSafeInteger(value[key]) || value[key] < 0)
-        || value.received !== value.accepted + value.rejected + value.duplicates + value.unsupported
-        || value.returned > value.accepted) return "";
-    const prefix = `${platforms[value.platform]} · ${providers[value.provider]}`;
-    if (value.received === 0) return `${prefix}：搜索服务返回 0 条结果，尚无页面或帖子候选`;
-    const parts = [value.accepted === 0
-      ? `${prefix}：收到 ${value.received} 条结果，来源范围与类型筛选后为 0 条候选`
-      : `${prefix}：收到 ${value.received} 条结果，符合范围 ${value.accepted} 条，本轮候选 ${value.returned} 条`];
-    if (value.rejected) parts.push(`地址、吧归属或必要字段不符合读取范围 ${value.rejected} 条`);
-    if (value.unsupported) parts.push(`当前不支持的结果类型 ${value.unsupported} 条`);
-    if (value.duplicates) parts.push(`重复结果 ${value.duplicates} 条`);
-    return parts.join(" · ");
-  }
-  function diagnosticLabel(value) {
-    if (!value || typeof value !== "object" || typeof value.stage !== "string") return "";
-    if (value.kind === "search_results") return searchSummaryLabel(value);
-    if (has(value, "kind")) return "";
-    const isTieba = value.platform === "tieba";
-    const stages = isTieba ? { search: "搜索公开主帖", read: "读取获准帖子文字" } : biliStages;
-    if (!Object.prototype.hasOwnProperty.call(stages, value.stage)) return "";
-    const parts = [`${isTieba ? "贴吧" : "B站"}阶段：${stages[value.stage]}`];
-    if (has(value, "api_code")) parts.push(Number.isInteger(value.api_code) && value.api_code >= -2147483648 && value.api_code <= 2147483647 ? `API 返回码 ${value.api_code}` : "API 返回码未取得");
-    if (has(value, "verification_required")) parts.push(value.verification_required === true ? "观察到额外验证信号" : value.verification_required === false ? "未观察到额外验证信号" : "验证信号未取得");
-    return parts.join(" · ");
-  }
   function status(message, kind = "") {
-    for (const id of ["discovery-status", "discovery-settings-status"]) { text(id, message); $(id).dataset.kind = kind; }
+    text("discovery-settings-status", message);
+    $("discovery-settings-status").dataset.kind = kind;
   }
   function button(label, callback, cls = "btn ghost") {
     const b = node("button", label, cls); b.type = "button"; b.dataset.write = "";
@@ -537,9 +487,8 @@
     return values;
   }
   function revealSetting(input) {
-    if (settingsPanel.contains(input)) showSettings(input.id || "discovery-settings-title");
-    else showPreferences(true);
-    for (let parent = input.parentElement; parent && parent !== panel && parent !== settingsPanel; parent = parent.parentElement) {
+    showSettings(input.id || "discovery-settings-title");
+    for (let parent = input.parentElement; parent && parent !== settingsPanel; parent = parent.parentElement) {
       if (parent.tagName === "DETAILS") parent.open = true;
     }
   }
@@ -556,10 +505,8 @@
   }
   function selectSettingsSection(section, resetScroll = false) {
     if (!STEP_KEYS.includes(section)) section = "use";
-    settingsSection = section;
     // 向导没打开时不显示任何一步；打开时只显示当前这一步。
     settingsPanel.querySelectorAll("[data-discovery-settings-pane]").forEach((pane) => pane.classList.toggle("hidden", !wizard || pane.dataset.discoverySettingsPane !== section));
-    $("discovery-preferences-toggle").setAttribute("aria-expanded", String(settingsOpened && !!wizard && section === "scope"));
     if (resetScroll) {
       const body = settingsPanel.closest(".modal-body"); if (body) body.scrollTop = 0;
       const panes = settingsPanel.querySelector(".discovery-settings-panes"); if (panes) panes.scrollTop = 0;
@@ -569,7 +516,7 @@
     const pane = field.closest("[data-discovery-settings-pane]");
     const index = pane ? STEP_KEYS.indexOf(pane.dataset.discoverySettingsPane) : -1;
     if (wizard && index >= 0 && wizard.step !== index) { wizard.step = index; showStep(); }   // 深链或校验失败：落到这一项所在的步骤
-    for (let parent = field; parent && parent !== panel && parent !== settingsPanel; parent = parent.parentElement) {
+    for (let parent = field; parent && parent !== settingsPanel; parent = parent.parentElement) {
       if (parent.tagName === "DETAILS") parent.open = true;
     }
     let target = field.id === "discovery-settings-box" ? $("discovery-settings-title")
@@ -591,7 +538,7 @@
     if (!settingsOpened) window.AliceUI?.openSettings("discovery");
     if (!target) return;
     const field = $(target); if (!field) return;
-    const step = STEP_OF_TARGET[target] || field.closest("[data-discovery-settings-pane]")?.dataset.discoverySettingsPane;
+    const step = field.closest("[data-discovery-settings-pane]")?.dataset.discoverySettingsPane;
     if (!step) { field.focus?.(); return; }
     if (!wizard) startWizard("edit", step);
     if (wizard) focusSetting(field);
@@ -613,6 +560,7 @@
     $("discovery-wizard").hidden = !active;
     $("discovery-master").hidden = active;
     $("discovery-master-hint").hidden = active;
+    $("discovery-operations").hidden = active;
     $("discovery-settings-cost").closest(".discovery-settings-cost").hidden = active;
   }
   function startWizard(mode, section = null) {
@@ -670,19 +618,19 @@
   function setupIssue() {
     if (!snapshot) return null;
     const s = snapshot.settings, budget = snapshot.budget || {};
-    if (interestDirty) return { message: "兴趣尚未保存。", label: "继续编辑", target: "discovery-interest-topic" };
+    if (interestDirty) return "兴趣尚未保存。";
     if (!list(snapshot.platforms).some((p) => p.enabled && p.available && (!p.requires_third_party || p.allow_third_party)))
-      return { message: "先开启全网搜索，或指定一个平台，告诉 Alice 去哪里找。", label: "选择平台", target: "discovery-platforms-box" };
+      return "先开启全网搜索，或指定一个平台，告诉 Alice 去哪里找。";
     if (!list(snapshot.interests).some((i) => i.enabled && i.external_allowed))
-      return { message: "添加一个兴趣，Alice 就知道找什么了。", label: "添加兴趣", target: "discovery-interest-topic" };
-    if (!s.enabled) return { message: "寻找已暂停，已找到的资料仍可查看。", label: "开启发现", enable: true };
+      return "添加一个兴趣，Alice 就知道找什么了。";
+    if (!s.enabled) return "寻找已暂停，已找到的资料仍可查看。";
     if ([s.active_interest_capacity, ...(snapshot.search_quota_testing ? [] : [s.pool_capacity, s.source_pool_bytes, s.read_candidates])].some((value) => value === 0))
-      return { message: "资料容量、读取数或启用兴趣数量设为 0，当前无法寻找。", label: "调整设置", target: "discovery-settings-box" };
+      return "资料容量、读取数或启用兴趣数量设为 0，当前无法寻找。";
     const exhausted = ["queries", "network", "bytes"].find((key) => Number.isFinite(budget[`${key}_limit`]) && budget[`${key}_used`] >= budget[`${key}_limit`]);
-    if (exhausted) return { message: "今日寻找额度已用完，可以等下次额度恢复，或自行调整。", label: "查看额度", target: `discovery-policy-${({ queries: "daily_queries", network: "daily_network", bytes: "daily_response_mib" })[exhausted]}` };
+    if (exhausted) return "今日寻找额度已用完，可以等下次额度恢复，或自行调整。";
     return null;
   }
-  // 主开关（设置卡）与「内容发现」面板上的开启/暂停链接共用：拨动即生效。
+  // 主开关拨动即生效。
   function toggleEnabled() {
     if (!fresh || working || !snapshot || !resolveDrafts()) return;
     const s = snapshot.settings;
@@ -702,39 +650,16 @@
     return snapshot.autonomous_scheduler !== "lifecycle-v1" && settings.enabled && settings.background_enabled
       && settings.daily_models !== 0 && !settings.allow_paid;
   }
-  function renderOverview() {
-    const s = snapshot?.settings;
-    if (!s) return;
-    document.querySelector(".discovery-overview")?.setAttribute("data-enabled", s.enabled ? "on" : "off");
-    const preview = $("discovery-learning-items");
-    preview.replaceChildren();
-    for (const item of list(snapshot.learning_preview)) {
-      const action = {keep:'继续保留',warehouse:'移入仓库',promote:'保留到长期层',expire:'将遗忘',dependent:'随必要依据遗忘'}[item.retention_action] || '等待复核';
-      const row = node('p', `${item.title} · ${action} · 建议保留${item.compression}`);
-      row.append(node('span', ` · ${item.retention_reason || item.reason || '尚未记录维护理由'}`));
-      if (item.reason) row.append(node('span', ` · 价值依据：${item.reason}`));
-      row.append(button('查看依据', () => window.AliceChatSearch?.showMemory(item.memory_id, snapshot.dataset_id), 'link'));
-      preview.append(row);
-    }
-    if (!preview.children.length) preview.append(node('p','暂无已分级见闻。'));
+  function renderSettingsStatus() {
     const platforms = list(snapshot.platforms).filter((p) => p.enabled).map((p) => p.name || p.label);
     text("discovery-settings-platforms", `已开放平台：${platforms.length ? platforms.join("、") : "暂无"}。`);
-    const interests = list(snapshot.interests).filter((i) => i.enabled && i.external_allowed).map((i) => i.topic);
-    const names = (rows, empty) => rows.length ? rows.slice(0, 3).join("、") + (rows.length > 3 ? ` 等 ${rows.length} 项` : "") : empty;
-    text("discovery-context", `${names(platforms, "未选平台")} · ${names(interests, "未添加兴趣")}`);
-    const tiebaEnabled = list(snapshot.platforms).some((p) => p.id === "tieba" && p.enabled);
-    text("discovery-tieba-scope", tiebaEnabled ? tiebaScopeLabel(s) : "");
-    $("discovery-tieba-scope").classList.toggle("hidden", !tiebaEnabled);
     const unified = snapshot.autonomous_scheduler === "lifecycle-v1";
     $("discovery-activity-options").classList.toggle("hidden", unified);
     $("discovery-autonomous-hint").classList.toggle("hidden", !unified);
-    text("discovery-mode", s.enabled ? `${unified ? "自主活动由思想与探索统一安排" : s.background_enabled ? "自动寻找已开启" : "自动寻找已关闭"} · 聊天查找${s.chat_search_enabled ? "已开启" : "已关闭"} · 手动找一轮不限时段` : "内容访问已暂停");
-    text("discovery-toggle-enabled", s.enabled ? "暂停发现" : "开启发现");
   }
   function updateControls() {
     const ready = fresh && !!dataset && Number.isInteger(currentRevision()) && !working && !stopped;
-    for (const root of [panel, settingsPanel]) root.querySelectorAll("[data-write]").forEach((n) => { n.disabled = !ready || n.dataset.ineligible === "true"; });
-    $("discovery-refresh").disabled = working || stopped;
+    settingsPanel.querySelectorAll("[data-write]").forEach((n) => { n.disabled = !ready || n.dataset.ineligible === "true"; });
     $("discovery-settings-refresh").disabled = working || stopped;
     $("discovery-interest-reset").disabled = working;
     const forumCheck = snapshot?.tieba_forum_check;
@@ -753,16 +678,9 @@
     const issue = setupIssue();
     $("discovery-run").disabled = !ready || active || !!issue;
     $("discovery-run").textContent = active ? "正在寻找…" : "现在找一轮";
-    $("discovery-run").title = issue?.message || "按已保存的兴趣和平台寻找，不修改任何额度";
-    const reconnect = !fresh && !working && !stopped;
-    $("discovery-next").classList.toggle("hidden", !reconnect && (!issue || !fresh));
-    text("discovery-next-text", reconnect ? "尚未取得最新状态，重新读取后可以继续操作。" : issue?.message || "");
-    text("discovery-next-action", reconnect ? "重新读取" : issue?.label || "");
-    $("discovery-next-action").disabled = reconnect ? false : !ready;
-    text("discovery-preferences-toggle", interestDirty ? "平台与兴趣 · 未保存" : "平台与兴趣");
-    $("discovery-preferences-toggle").setAttribute("aria-expanded", String(settingsOpened && settingsSection === "scope"));
-    text("discovery-settings-open", "联网搜索设置");
-    $("discovery-cancel").classList.toggle("hidden", !active);
+    $("discovery-run").title = issue || "按已保存的兴趣和平台寻找，不修改任何额度";
+    text("discovery-run-hint", issue || "");
+    $("discovery-cancel").hidden = !active;
     $("discovery-cancel").disabled = !ready || !task.id || ["draining", "cancelling"].includes(task.state);
     composerCancel.disabled = working || stopped || $("input").disabled;
     $("discovery-interest-draft").classList.toggle("hidden", !interestDirty);
@@ -783,13 +701,6 @@
       nested: typeof s.tieba_read_nested === "boolean",
       textLimit: Number.isSafeInteger(s.tieba_text_limit) && s.tieba_text_limit >= 80,
     };
-  }
-  function tiebaScopeLabel(settings) {
-    const support = tiebaScopeSupport();
-    const reading = support.replies ? settings.tieba_read_replies
-      ? support.limit ? `主帖 + ${support.nested ? "分页回帖" : "首页回帖"}（合计最多 ${quota(settings.tieba_reply_limit)} 条${support.nested && settings.tieba_read_nested ? "，含楼中楼节选" : ""}）` : "回帖数量待确认"
-      : "仅主帖" : "回帖设置未提供";
-    return `贴吧阅读：${reading} · 优先吧可按兴趣设置`;
   }
   function tiebaScopeFields() {
     const support = tiebaScopeSupport();
@@ -1073,11 +984,7 @@
       card.append(actions); target.append(card);
     }
   }
-  function cardPart(card, title, value, cls = "discovery-source-detail") {
-    if (!words(value)) return;
-    const block = node("div", null, cls); block.append(node("h4", title), node("p", words(value))); card.append(block);
-  }
-  function discussUnavailableReason(item, interest, platform) {
+  function discussUnavailableReason(item) {
     if (typeof item.discuss_unavailable_reason === "string" && item.discuss_unavailable_reason.trim()) return item.discuss_unavailable_reason.trim();
     const known = {
       interest_removed: "关联兴趣已删除，这份资料暂不能用于讨论。",
@@ -1088,80 +995,55 @@
       card_disabled: "这份资料已停用，不再用于讨论。",
     };
     if (has(known, item.unavailable_reason)) return known[item.unavailable_reason];
-    if (interest && !interest.enabled) return known.interest_disabled;
-    if (interest && !interest.external_allowed) return known.interest_permission_required;
-    if (platform && !platform.enabled) return known.platform_disabled;
     return "这份资料已暂停或不再符合当前使用条件，暂不能用于讨论。";
   }
-  function renderCards() {
-    const all = list(snapshot.cards), rows = all.filter((c) => !expired(c));
-    const signature = JSON.stringify([rows,
-      list(snapshot.interests).map((item) => [item.id, item.enabled, item.external_allowed]),
-      list(snapshot.platforms).map((item) => [item.id, item.enabled])]);
-    text("discovery-card-count", `${rows.length} 份当前资料`);
-    if (signature === cardSignature) return; cardSignature = signature;
-    const target = $("discovery-cards"); target.replaceChildren();
-    if (!rows.length) {
-      target.append(node("p", "还没有资料。按上方提示准备好后，点“现在找一轮”；找到的内容会自动出现在这里。", "discovery-empty"));
-      return;
+  function renderMaterialControls() {
+    const rows = list(snapshot?.cards).filter((item) => !expired(item));
+    const picker = $("discovery-material"), selected = picker.value;
+    const signature = JSON.stringify(rows.map(({id, title}) => [id, title]));
+    if (signature !== cardSignature) {
+      cardSignature = signature;
+      const prompt = node("option", "请选择一份资料"); prompt.value = "";
+      picker.replaceChildren(prompt, ...rows.map(({id, title}) => {
+        const option = node("option", title || "未命名资料"); option.value = id; return option;
+      }));
+      if (rows.some((item) => item.id === selected)) picker.value = selected;
     }
-    for (const item of rows) {
-      const card = node("article", null, "discovery-card");
-      const platform = list(snapshot.platforms).find((p) => p.id === item.platform || p.id === item.platform_id);
-      const heading = node("h3"), title = item.title || "一份可聊的材料";
-      heading.append(safeLink(item.url || item.source_url, title) || node("span", title));
-      card.append(node("span", platform?.name || platform?.label || item.platform_name || "公开内容", "discovery-pill"), heading);
-      if ((item.platform || item.platform_id) === "wikipedia") {
-        const licence = node("p", null, "discovery-card-meta");
-        licence.append(document.createTextNode("维基百科节选 · "), safeLink("https://creativecommons.org/licenses/by-sa/4.0/", "CC BY-SA 4.0"), document.createTextNode("；概括与解读由 Alice 生成"));
-        card.append(licence);
-      }
-      card.append(node("p", [words(item.coverage) || "阅读范围未提供，不视为读完原文。", item.share_state].filter(Boolean).join(" · "), "discovery-card-meta"));
-      cardPart(card, "实际读到的内容", item.summary || item.content);
-      const actions = node("div", null, "discovery-actions");
-      const discuss = button("聊聊这条", () => discussCard(item), "btn primary");
-      const interest = list(snapshot.interests).find((i) => i.id === item.interest_id);
-      const unavailable = item.can_discuss === false || interest && (!interest.enabled || !interest.external_allowed);
-      let unavailableNote = null;
-      if (unavailable) {
-        discuss.dataset.ineligible = "true";
-        const reason = discussUnavailableReason(item, interest, platform);
-        discuss.title = reason;
-        unavailableNote = node("p", `暂不能讨论：${reason}`, "discovery-unavailable-note");
-        unavailableNote.id = `discovery-discuss-reason-${target.children.length}`;
-        discuss.setAttribute("aria-describedby", unavailableNote.id);
-      } else discuss.title = "准备下一轮讨论草稿，消息由你发送";
-      const more = button("多找这类", () => feedback(item, "more")); more.title = "提高这类内容之后的寻找优先级，不会立刻发起搜索";
-      actions.append(discuss, more);
-      if (item.trigger_kind === "chat") { more.dataset.ineligible = "true"; more.title = "本次查找没有绑定长期兴趣"; }
-      const links = list(item.memory_links);
-      if (links.length) {
-        for (const memory of links) actions.append(button(`查看记忆：${memory.title}`, () => window.AliceChatSearch?.showMemory(memory.id, dataset)));
-      } else {
-        const remember = button("记住这份见闻", () => mutate("remember_card", { card_id: item.id }, "正在保存短证据与出处…", "已保存为普通见闻记忆，可从资料卡或记忆面板查看。"));
-        if (unavailable || !snapshot.settings.remember_observations) { remember.dataset.ineligible = "true"; remember.title = unavailable ? "资料已不可用" : "先在设置中开启择要保存见闻"; }
-        actions.append(remember);
-      }
-      card.append(actions);
-      if (unavailableNote) card.append(unavailableNote);
-      const detail = node("details"); detail.append(node("summary", "看看 Alice 的想法与原始依据"));
-      cardPart(detail, "为什么值得聊", item.reason || item.recommendation_reason);
-      cardPart(detail, "Alice 的暂时判断", item.interpretation, "discovery-interpretation");
-      cardPart(detail, "还不能确定", item.uncertainty || item.open_question);
-      cardPart(detail, "可以继续聊", item.question);
-      cardPart(detail, "作者的说法", item.author_view);
-      cardPart(detail, "取得的依据", item.evidence_excerpt || item.excerpt);
-      cardPart(detail, "找到时间与保留期限", `${item.created_at ? stamp(item.created_at) : "发现时间未记录"}${item.expires_at ? ` · 保留至 ${stamp(item.expires_at)}` : ""}`);
-      const source = safeLink(item.url || item.source_url, "打开原始来源 ↗");
-      detail.append(source || node("p", "当前没有可打开的来源链接。", "discovery-hint")); card.append(detail);
-      const management = node("details"); management.append(node("summary", "少分享、停用或删除"));
-      const secondary = node("div", null, "discovery-actions discovery-secondary");
-      if (item.interest_id) secondary.append(button("少分享", () => feedback(item, "less"), "link"), button("停用相关兴趣", () => feedback(item, "stop_interest"), "link"));
-      secondary.append(button("不再看此来源", () => feedback(item, "stop_source"), "link"), button("删除资料", () => {
-        if (window.confirm("删除这份资料及依赖它的见闻和观点？相关聊天引用将失效，独立的用户表达会保留。")) mutate("delete", { card_id: item.id }, "正在删除资料…", "资料已删除，相关判断与引用不再使用。");
-      }, "link"));
-      management.append(secondary); card.append(management); target.append(card);
+    $("discovery-material-controls").hidden = !rows.length;
+    const actions = $("discovery-material-actions");
+    const item = rows.find((entry) => entry.id === picker.value);
+    const hasMemory = !!list(item?.memory_links).length;
+    const canRemember = !!snapshot?.settings.remember_observations;
+    const unavailable = item?.can_discuss === false ? discussUnavailableReason(item) : "";
+    const actionState = item ? JSON.stringify([item.id, item.title, item.question, item.interest_id,
+      unavailable, hasMemory, canRemember]) : "";
+    if (materialActionSignature === actionState) return;
+    materialActionSignature = actionState;
+    actions.replaceChildren();
+    text("discovery-material-hint", "");
+    if (!item) return;
+    const add = (label, run, disabled = false) => {
+      const control = button(label, run, "link");
+      control.dataset.ineligible = String(disabled);
+      actions.append(control);
+    };
+    if (unavailable) text("discovery-material-hint", unavailable);
+    add("聊聊这条", () => discussCard(item), !!unavailable);
+    if (!hasMemory) {
+      add("记住这份见闻", () => mutate("remember_card", {card_id:item.id}, "正在保存见闻…", "已保存。可在 Alice Lab 查看见闻。"),
+        !!unavailable || !canRemember);
     }
+    if (item.interest_id) {
+      add("多找这类", () => feedback(item, "more"));
+      add("少分享", () => feedback(item, "less"));
+      add("停用相关兴趣", () => feedback(item, "stop_interest"));
+    }
+    add("不再看此来源", () => feedback(item, "stop_source"));
+    add("删除资料", () => {
+      if (window.confirm("删除这份资料及依赖它的见闻和观点？相关聊天引用将失效，独立的用户表达会保留。")) {
+        mutate("delete", {card_id:item.id}, "正在删除资料…", "资料已删除，相关判断与引用不再使用。");
+      }
+    });
   }
   function updateDiscussion(data) {
     const bound = data.discussion || data.discuss || null;
@@ -1178,11 +1060,10 @@
     else discussionTimer = setTimeout(scheduleDiscussionExpiry, Math.min(remaining, 2147483647));
   }
   function paintDiscussion() {
-    $("discovery-bound").classList.toggle("hidden", !pendingDiscussion);
     composerNotice.classList.toggle("hidden", !pendingDiscussion);
     const validity = pendingDiscussion && time(pendingDiscussion.expires_at) ? `有效至 ${stamp(pendingDiscussion.expires_at)}` : "有效期以当前设置及来源期限为准";
     const message = pendingDiscussion ? `下一轮网页聊天可引用：${pendingDiscussion.title}。${validity}，发送时仍会核对资料。` : "";
-    text("discovery-bound-text", message); composerText.textContent = message;
+    composerText.textContent = message;
   }
   function clearIdentity() {
     snapshot = null; dataset = null; fresh = false; wizard = null; settingsRevision = null;
@@ -1191,12 +1072,8 @@
     platformSignature = interestSignature = cardSignature = "";
     $("discovery-settings-form").reset(); $("discovery-key").value = ""; fillPolicySettings({}); $("discovery-bilibili-access").disabled = true; resetInterest();
     $("discovery-platforms").replaceChildren(node("p", "等待当前会话的平台设置。", "discovery-hint"));
-    $("discovery-interests").replaceChildren(); $("discovery-cards").replaceChildren(); $("discovery-recent").replaceChildren();
-    text("discovery-budget", "尚未读取今日使用情况。"); text("discovery-card-count", ""); text("discovery-task", "尚未读取。");
-    text("discovery-tieba-scope", ""); $("discovery-tieba-scope").classList.add("hidden");
-    text("discovery-storage-usage", "尚未读取来源内容池用量。");
+    $("discovery-interests").replaceChildren(); renderMaterialControls();
     text("discovery-sharing-warning", ""); $("discovery-sharing-warning").classList.add("hidden");
-    text("discovery-context", "正在读取寻找范围…"); text("discovery-mode", ""); $("discovery-next").classList.add("hidden");
     text("discovery-settings-platforms", "尚未读取平台状态。");
     applyWizardVisibility(); selectSettingsSection("use"); renderMaster();
     providerFields(); paintDiscussion();
@@ -1211,39 +1088,17 @@
     const sharingWarning = typeof data.sharing_warning === "string" ? data.sharing_warning : "";
     text("discovery-sharing-warning", sharingWarning); $("discovery-sharing-warning").classList.toggle("hidden", !sharingWarning);
     if (!interestDirty) interestRevision = currentRevision();
-    fillSettings(); providerFields(); renderPlatforms(); renderInterests(); renderCards(); renderOverview(); updateDiscussion(data);
-    const budget = data.budget || {}, s = data.settings;
-    const used = (value) => Number.isFinite(value) ? quota(value) : "未知";
-    const limit = (budgetKey, settingsKey) => quota(has(budget, budgetKey) ? budget[budgetKey] : s[settingsKey]);
-    const responseLimit = has(budget, "bytes_limit") ? budget.bytes_limit === null ? null : budget.bytes_limit / 1048576 : s.daily_response_mib;
-    const responseUsed = Number.isFinite(budget.bytes_used) ? budget.bytes_used / 1048576 : undefined;
-    text("discovery-budget", (data.search_quota_testing ? "测试模式：搜索额度暂不执行，用量仍记录；设置值保留。 " : "") + [
-      `今日查询 ${used(budget.queries_used)} / ${limit("queries_limit", "daily_queries")}`,
-      `后台模型 ${used(budget.models_used)} / ${limit("models_limit", "daily_models")}`,
-      `网络尝试 ${used(budget.network_used)} / ${limit("network_limit", "daily_network")}`,
-      `响应正文 ${used(responseUsed)} / ${quota(responseLimit)} MiB`,
-      `自动分享 ${used(budget.shares_used)} / ${limit("shares_limit", "daily_shares")}`,
-      `正式见闻 ${used(budget.memory_writes_used)} / ${limit("memory_writes_limit", "daily_memory_writes")}`,
-    ].join(" · "));
-    const storage = data.storage || {}, stored = storage.used_bytes;
-    const storageLimit = has(storage, "limit_bytes") ? storage.limit_bytes : s.source_pool_bytes;
-    const storageAllowance = storageLimit === null ? "不限" : `${quota(Number.isFinite(storageLimit) ? storageLimit / 1048576 : undefined)} MiB`;
-    text("discovery-storage-usage", `来源内容池：${used(Number.isFinite(stored) ? stored / 1048576 : undefined)} MiB / ${storageAllowance}。`
-      + (Number.isFinite(stored) && Number.isFinite(storageLimit) && stored > storageLimit ? "已有用量超过当前容量，暂停新增；仍合法的历史不会因此删除。" : "调低容量只限制新增，不删除仍合法的历史。"));
-    const task = data.task || {}, label = stateLabel(task.state === "running" && taskLabels[task.phase] ? task.phase : task.state || "idle");
+    fillSettings(); providerFields(); renderPlatforms(); renderInterests(); renderMaterialControls();
+    renderSettingsStatus(); updateDiscussion(data);
+    const s = data.settings, task = data.task || {};
+    const label = stateLabel(task.state === "running" && taskLabels[task.phase] ? task.phase : task.state || "idle");
     const reason = reasons[task.reason] || task.reason_message || "";
-    const searchSummary = searchSummaryLabel(task.search_summary) || searchSummaryLabel(task.diagnostic);
-    const diagnostic = [searchSummary, task.diagnostic?.kind === "search_results" ? "" : diagnosticLabel(task.diagnostic)].filter(Boolean).join("。");
-    text("discovery-task", `${label}${reason ? `：${reason}` : ""}${diagnostic ? `。${diagnostic}` : ""}${task.started_at ? `。开始于 ${stamp(task.started_at)}` : ""}`);
-    const recent = $("discovery-recent"); recent.replaceChildren();
-    for (const row of list(data.recent || data.tasks).slice(0, 10)) recent.append(node("li", `${stamp(row.started_at || row.created_at)} · ${stateLabel(row.state)}${reasons[row.reason] ? ` · ${reasons[row.reason]}` : ""}`));
-    status(s.enabled ? `${label}${reason ? ` · ${reason}` : ""}` : "发现已暂停。你可以继续查看已有资料。", task.state === "failed" ? "error" : "");
+    status(s.enabled ? `${label}${reason ? ` · ${reason}` : ""}` : "联网搜索已暂停。", task.state === "failed" ? "error" : "");
     updateControls();
   }
   function unavailable(message) {
-    fresh = false; cardSignature = "";
-    $("discovery-cards").replaceChildren(node("p", "暂时不能确认资料是否仍可使用，请刷新后查看。你的设置草稿会保留。", "discovery-empty"));
-    text("discovery-card-count", "状态尚未确认"); status(message, "error"); updateControls();
+    fresh = false;
+    status(message, "error"); updateControls();
   }
   async function request(method, body, epoch) {
     const own = new AbortController(); controller = own;
@@ -1266,10 +1121,10 @@
   }
   function schedule() {
     clearTimeout(timer);
-    if ((opened || settingsOpened) && !stopped && !document.hidden) timer = setTimeout(() => refresh(), 7000);
+    if (settingsOpened && !stopped && !document.hidden) timer = setTimeout(() => refresh(), 7000);
   }
   async function refresh() {
-    if ((!opened && !settingsOpened) || working || stopped || document.hidden) { schedule(); return; }
+    if (!settingsOpened || working || stopped || document.hidden) { schedule(); return; }
     const epoch = generation; working = true; updateControls();
     try { const data = await request("GET", null, epoch); if (data) adopt(data); }
     catch (error) { if (epoch === generation) unavailable(error.name === "AbortError" ? "读取超时，暂时保留设置草稿；没有发起新的寻找任务。" : error.message); }
@@ -1290,7 +1145,7 @@
       return false;
     } finally {
       // A timed-out mutation may already have revoked the source on the server.
-      if (["settings", "delete", "clear"].includes(action)) window.dispatchEvent(new Event("alice:sources-changed"));
+      if (["settings", "delete", "clear", "feedback", "platform"].includes(action)) window.dispatchEvent(new Event("alice:sources-changed"));
       if (epoch === generation) { working = false; updateControls(); schedule(); }
     }
   }
@@ -1299,7 +1154,7 @@
     mutate("feedback", { card_id: item.id, value }, "正在保存你的反馈…", messages[value]);
   }
   function goChat() {
-    close(false); $("chat-nav").click();
+    $("chat-nav").click(); window.AliceUI?.closeSettings();
     $("input").dispatchEvent(new Event("input", { bubbles: true }));
     $("input").focus();
   }
@@ -1314,17 +1169,17 @@
   }
   async function removeDiscussion() {
     if (working || stopped) return;
-    // Refresh the snapshot before a composer action, because the panel may have been closed.
-    if (!opened) {
+    // Refresh the snapshot before a composer action, because settings may have been closed.
+    if (!settingsOpened) {
       const epoch = generation; working = true; updateControls();
       try { const data = await request("GET", null, epoch); if (!data) return; adopt(data); }
-      catch (error) { open(); status("尚未确认当前引用，请刷新后取消。", "waiting"); return; }
+      catch { composerText.textContent = "尚未确认当前引用，请稍后重试。"; return; }
       finally { if (epoch === generation) { working = false; updateControls(); } }
     }
     await mutate("undiscuss", {}, "正在取消引用…", "已取消资料引用。输入框中的草稿保留，可自行编辑。");
   }
   async function refreshDiscussion() {
-    if (opened || settingsOpened) { refresh(); return; }
+    if (settingsOpened) { refresh(); return; }
     if (!pendingDiscussion || working || stopped || document.hidden) return;
     const epoch = generation; working = true; updateControls();
     try {
@@ -1334,27 +1189,8 @@
         else updateDiscussion(data);
       }
     } catch {
-      if (pendingDiscussion) composerText.textContent = "所选资料的使用状态暂未确认；可打开内容发现刷新查看。不会自动重发消息。";
+      if (pendingDiscussion) composerText.textContent = "所选资料的使用状态暂未确认；可打开联网搜索设置同步状态。不会自动重发消息。";
     } finally { if (epoch === generation) { working = false; updateControls(); } }
-  }
-  function open(focusClose = true) {
-    if (opened || stopped) return;
-    opened = true; generation++; working = false; controller?.abort();
-    panel.classList.remove("hidden"); app.classList.add("discovering"); trigger.setAttribute("aria-expanded", "true"); trigger.setAttribute("aria-current", "page");
-    $("chat-nav").classList.remove("selected"); $("chat-nav").removeAttribute("aria-current");
-    if (app.classList.contains("nav-open")) $("nav-close").click();
-    panel.inert = false;
-    if (focusClose) $("discovery-close").focus();
-    status("正在核对当前设置与资料…", "waiting"); refresh();
-  }
-  function close(returnFocus = true) {
-    if (!opened) return;
-    opened = false;
-    if (!settingsOpened) suspendView();
-    panel.classList.add("hidden"); app.classList.remove("discovering"); trigger.setAttribute("aria-expanded", "false"); trigger.removeAttribute("aria-current");
-    $("chat-nav").classList.add("selected"); $("chat-nav").setAttribute("aria-current", "page");
-    cardSignature = ""; $("discovery-cards").replaceChildren();
-    if (returnFocus && !app.inert) trigger.focus();
   }
   function suspendView() {
     generation++; working = false; fresh = false; clearTimeout(timer); controller?.abort(); controller = null;
@@ -1365,30 +1201,24 @@
     const next = !!value && !stopped;
     if (settingsOpened === next) return;
     settingsOpened = next;
-    $("discovery-preferences-toggle").setAttribute("aria-expanded", String(next && !!wizard && settingsSection === "scope"));
     if (next) {
       if (!snapshot) status("正在读取联网搜索设置…", "waiting");
       refresh();
     } else {
       if (wizard) closeWizard();   // 关窗或切到别的分区：没保存的修改不落盘
       $("discovery-key").value = "";
-      if (!opened) suspendView();
+      suspendView();
     }
   }
 
-  trigger.addEventListener("click", () => opened ? close() : open());
-  $("discovery-close").addEventListener("click", goChat);
-  $("chat-nav").addEventListener("click", () => close(false), true);
-  $("discovery-refresh").addEventListener("click", refresh);
   $("discovery-settings-refresh").addEventListener("click", refresh);
-  $("discovery-settings-open").addEventListener("click", () => showSettings());
+  $("discovery-open-lab").addEventListener("click", () =>
+    window.AliceLabLauncher?.launch($("discovery-open-lab"), $("discovery-lab-status"), "sources"));
+  $("discovery-material").addEventListener("change", () => { renderMaterialControls(); updateControls(); });
   $("discovery-open-thoughts").addEventListener("click", () => window.AliceUI?.selectSettings("thoughts"));
-  $("discovery-preferences-toggle").addEventListener("click", () => showPreferences(true));
-  $("discovery-toggle-enabled").addEventListener("click", toggleEnabled);
-  $("discovery-next-action").addEventListener("click", () => { if (!fresh) { refresh(); return; } const issue = setupIssue(); if (issue?.enable) toggleEnabled(); else if (issue?.target) showPreferences(true, issue.target); });
   $("discovery-run").addEventListener("click", () => {
     if (setupIssue()) return;
-    mutate("run", {}, "正在请求寻找内容…", "已提交本轮寻找，完成后资料会自动出现在这里。");
+    mutate("run", {}, "正在请求寻找内容…", "已提交本轮寻找，完成后可在 Alice Lab 查看资料。");
   });
   $("discovery-cancel").addEventListener("click", async () => {
     if (snapshot?.task?.parent_request_id) {
@@ -1398,8 +1228,7 @@
     }
     mutate("cancel", { task_id: snapshot?.task?.id }, "正在请求停止…", "已请求停止；收回任务前不会开始另一轮。已发出的请求仍可能计费。");
   });
-  $("discovery-go-chat").addEventListener("click", goChat);
-  $("discovery-undiscuss").addEventListener("click", removeDiscussion); composerCancel.addEventListener("click", removeDiscussion);
+  composerCancel.addEventListener("click", removeDiscussion);
   function recordSettingsEdit() {
     updatePolicyControls();
     providerFields();
@@ -1561,22 +1390,20 @@
     const editAtSend = interestEdit;
     mutate("interest", payload, "正在保存兴趣…", payload.enabled ? "兴趣已保存，Alice 可以在你开放的范围内自行选择搜索角度。" : "兴趣已保存并停用，不会用于寻找内容。", { revision: interestRevision, after: () => { if (editAtSend === interestEdit) resetInterest(); } });
   });
-  document.addEventListener("visibilitychange", () => { clearTimeout(timer); if (!document.hidden) { if (opened || settingsOpened) refresh(); else refreshDiscussion(); } });
+  document.addEventListener("visibilitychange", () => { clearTimeout(timer); if (!document.hidden) { if (settingsOpened) refresh(); else refreshDiscussion(); } });
   new MutationObserver(() => {
     updateControls();
     if (!$("input").disabled) refreshDiscussion();
     else if (pendingDiscussion) composerText.textContent = "正在确认本轮使用的资料；实际采用情况以本轮回复为准。";
   }).observe($("input"), { attributes: true, attributeFilter: ["disabled"] });
-  panel.addEventListener("keydown", (event) => { if (event.key === "Escape" && !app.inert) { event.preventDefault(); goChat(); } });
   new MutationObserver(() => {
-    panel.inert = app.classList.contains("nav-open");
-    if (app.classList.contains("hidden")) { close(false); setSettingsVisible(false); clearIdentity(); }
+    if (app.classList.contains("hidden")) { setSettingsVisible(false); clearIdentity(); }
   }).observe(app, { attributes: true, attributeFilter: ["class"] });
   new MutationObserver(() => {
-    if (!$("shutdown-screen").classList.contains("hidden")) { close(false); setSettingsVisible(false); stopped = true; pendingDiscussion = null; paintDiscussion(); clearTimeout(discussionTimer); }
+    if (!$("shutdown-screen").classList.contains("hidden")) { setSettingsVisible(false); stopped = true; pendingDiscussion = null; paintDiscussion(); clearTimeout(discussionTimer); }
     else stopped = false;
   }).observe($("shutdown-screen"), { attributes: true, attributeFilter: ["class"] });
-  window.addEventListener("pagehide", () => { close(false); setSettingsVisible(false); stopped = true; controller?.abort(); clearTimeout(discussionTimer); $("discovery-key").value = ""; });
-  window.AliceDiscovery = { open, close, setSettingsVisible, isSearching, refreshAfterTurn: () => { if (opened || settingsOpened) refresh(); }, shutdown: () => { close(false); setSettingsVisible(false); stopped = true; } };
+  window.addEventListener("pagehide", () => { setSettingsVisible(false); stopped = true; controller?.abort(); clearTimeout(discussionTimer); $("discovery-key").value = ""; });
+  window.AliceDiscovery = { setSettingsVisible, isSearching };
   updateControls(); providerFields();
 })();

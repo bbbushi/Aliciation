@@ -1,5 +1,5 @@
 {
-  "version": 13,
+  "version": 15,
   "units": [
     {
       "command": "reply_detail",
@@ -156,6 +156,7 @@
       },
       "internal": {
         "executor": "search",
+        "conversation_mode": "daily",
         "operation": "discovery_search"
       }
     },
@@ -393,6 +394,7 @@
       },
       "internal": {
         "executor": "worker",
+        "conversation_mode": "work",
         "operation": "dispatch_worker"
       }
     },
@@ -417,6 +419,7 @@
       },
       "internal": {
         "executor": "worker",
+        "conversation_mode": "work",
         "operation": "worker_task_status"
       }
     },
@@ -447,6 +450,7 @@
       },
       "internal": {
         "executor": "worker",
+        "conversation_mode": "work",
         "operation": "worker_task_read"
       }
     },
@@ -482,6 +486,7 @@
       },
       "internal": {
         "executor": "worker",
+        "conversation_mode": "work",
         "operation": "send_worker_message"
       }
     },
@@ -503,6 +508,7 @@
       },
       "internal": {
         "executor": "worker",
+        "conversation_mode": "work",
         "operation": "cancel_worker_task"
       }
     },

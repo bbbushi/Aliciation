@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 mod maintenance;
 mod updates;
 mod bubble;
+mod dev_checkout;
 use std::{
     collections::HashMap,
     fs,
@@ -19,6 +20,7 @@ use std::{
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 struct Backend {
+    dev_checkout: Option<PathBuf>,
     child: Mutex<Option<Child>>,
     input: Mutex<Option<ChildStdin>>,
     identity: Mutex<Option<(String, String)>>,
@@ -37,8 +39,9 @@ struct Backend {
 }
 
 impl Backend {
-    fn new() -> Self {
+    fn new(dev_checkout: Option<PathBuf>) -> Self {
         Self {
+            dev_checkout,
             child: Mutex::new(None),
             input: Mutex::new(None),
             identity: Mutex::new(None),
@@ -139,11 +142,17 @@ fn attach_shared(app: &tauri::AppHandle, state: &Arc<Backend>, url: &tauri::Url)
 }
 
 #[cfg(unix)]
+fn shared_url(app: &tauri::AppHandle) -> Option<tauri::Url> {
+    let sock = profile_socket(app).ok()?;
+    let value = socket_json(&sock, "GET", "/api/tui/v1/gui", None).ok()?;
+    let url = tauri::Url::parse(value["url"].as_str()?).ok()?;
+    valid_backend_url(&url).then_some(url)
+}
+
+#[cfg(unix)]
 fn try_attach(app: &tauri::AppHandle, state: &Arc<Backend>) -> bool {
-    let Ok(sock) = profile_socket(app) else { return false; };
-    let Ok(value) = socket_json(&sock, "GET", "/api/tui/v1/gui", None) else { return false; };
-    let Some(url) = value["url"].as_str().and_then(|text| tauri::Url::parse(text).ok()) else { return false; };
-    attach_shared(app, state, &url)
+    state.dev_checkout.is_none()
+        && shared_url(app).is_some_and(|url| attach_shared(app, state, &url))
 }
 
 fn stop_host(app: &tauri::AppHandle) {
@@ -209,26 +218,54 @@ fn failure(app: &tauri::AppHandle, message: &str) {
 
 fn backend_command(app: &tauri::AppHandle) -> Result<Command, Box<dyn std::error::Error>> {
     let mut command;
-    if cfg!(debug_assertions) {
+    let state = app.state::<Arc<Backend>>();
+    if let Some(checkout) = &state.dev_checkout {
+        let repo = dev_checkout::validate(checkout)?;
+        command = Command::new(dev_checkout::python(&repo));
+        command.current_dir(repo).args(["-m", "alice"]);
+    } else if cfg!(debug_assertions) {
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize()?;
-        let python = if cfg!(windows) { repo.join(".venv/Scripts/python.exe") } else { repo.join(".venv/bin/python") };
-        command = Command::new(python);
+        command = Command::new(dev_checkout::python(&repo));
         command.current_dir(repo).args(["-m", "alice"]);
     } else {
         let suffix = if cfg!(windows) { ".exe" } else { "" };
         command = Command::new(app.path().resource_dir()?.join(format!("backend/alice-backend{suffix}")));
     }
-    command.env("PYTHONIOENCODING", "utf-8");
+    command.env_remove("ALICE_DESKTOP_DEV_CHECKOUT")
+        .env_remove("ALICE_DESKTOP_DEV_REOPEN")
+        .env("PYTHONIOENCODING", "utf-8");
     Ok(command)
 }
 
-fn start(app: tauri::AppHandle, state: Arc<Backend>, launch_nonce: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
+fn reopen_checkout_app(app: &tauri::AppHandle, checkout: &Path) -> tauri::Result<()> {
+    let mut env = app.env();
+    env.args_os.truncate(1);
+    env.args_os.push("--alice-dev-checkout".into());
+    env.args_os.push(checkout.as_os_str().to_owned());
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        handle.cleanup_before_exit();
+        tauri::process::restart(&env);
+    })
+}
+
+fn start(
+    app: tauri::AppHandle,
+    state: Arc<Backend>,
+    launch_nonce: Option<String>,
+    restart_port: Option<u16>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let root = app
         .path()
         .resolve("Alice", tauri::path::BaseDirectory::LocalData)?;
     // 独立启动 §6.2：先发现同档案宿主；已在线则作为客户端附接，不接管、不重复启动。
     #[cfg(unix)]
-    {
+    if restart_port.is_none() {
+        if state.dev_checkout.is_some() && shared_url(&app).is_some() {
+            state.shared.store(true, Ordering::SeqCst);
+            failure(&app, "本地热更新需要单独启动。请选择「数据与更新 → 停止 Alice」，然后重新启动热更新。");
+            return Ok(());
+        }
         if try_attach(&app, &state) {
             return Ok(());
         }
@@ -251,6 +288,13 @@ fn start(app: tauri::AppHandle, state: Arc<Backend>, launch_nonce: Option<String
     }
     let nonce = launch_nonce.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
     let mut command = backend_command(&app)?;
+    if let Some(checkout) = &state.dev_checkout {
+        command.env("ALICE_DESKTOP_DEV_CHECKOUT", checkout);
+        command.env("ALICE_DESKTOP_DEV_REOPEN", "1");
+        // A same-length save within one second must still load the new Python source.
+        command.env("PYTHONDONTWRITEBYTECODE", "1");
+        command.env("PYTHONPYCACHEPREFIX", std::env::temp_dir().join(format!("alice-hot-{nonce}")));
+    }
     command
         .arg("--user-dir")
         .arg(&root)
@@ -260,6 +304,9 @@ fn start(app: tauri::AppHandle, state: Arc<Backend>, launch_nonce: Option<String
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::from(log));
+    if let Some(port) = restart_port {
+        command.arg("--port").arg(port.to_string());
+    }
     let mut child = command.spawn()?;
     let output = child.stdout.take().ok_or("missing backend pipe")?;
     *state.input.lock().unwrap() = child.stdin.take();
@@ -271,6 +318,9 @@ fn start(app: tauri::AppHandle, state: Arc<Backend>, launch_nonce: Option<String
     }
     thread::spawn(move || {
         let mut reader = BufReader::new(output);
+        let mut reload_port = None;
+        let mut reopen_after_exit = false;
+        let mut ready_received = false;
         loop {
             // Bound memory before decoding, including a malicious/accidental long line.
             let mut raw = Vec::new();
@@ -300,15 +350,16 @@ fn start(app: tauri::AppHandle, state: Arc<Backend>, launch_nonce: Option<String
                     else {
                         break;
                     };
-                    if !valid_backend_url(&url) {
+                    if !valid_backend_url(&url) || restart_port.is_some_and(|port| url.port() != Some(port)) {
                         break;
                     }
+                    ready_received = true;
                     *state.identity.lock().unwrap() = Some((instance.to_owned(), nonce.clone()));
                     *state.origin.lock().unwrap() = Some(url.origin().ascii_serialization());
-                    if bubble::authorize_origin(&app,&url.origin().ascii_serialization()).is_err() {
+                    if restart_port.is_none() && bubble::authorize_origin(&app,&url.origin().ascii_serialization()).is_err() {
                         failure(&app,"Alice 桌面气泡授权失败，请退出后重试");
                     }
-                    if !state.closing.load(Ordering::SeqCst) {
+                    if restart_port.is_none() && !state.closing.load(Ordering::SeqCst) {
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.navigate(url);
                             let _ = window.show();
@@ -323,6 +374,9 @@ fn start(app: tauri::AppHandle, state: Arc<Backend>, launch_nonce: Option<String
                     maintenance::open(&app);
                 }
                 Some("failed") => {
+                    if restart_port.is_some() && !ready_received {
+                        break;
+                    }
                     // 并发启动竞态：spawn 输给了别的启动者时，宿主其实已在线，直接附接。
                     #[cfg(unix)]
                     let recovered = try_attach(&app, &state);
@@ -347,6 +401,19 @@ fn start(app: tauri::AppHandle, state: Arc<Backend>, launch_nonce: Option<String
                     // Keep reading output and wait for the actual process status.
                     state.input.lock().unwrap().take();
                     let clean = frame["clean"] == true;
+                    if clean && state.dev_checkout.is_some() && frame["reason"] == "dev_reopen" {
+                        reopen_after_exit = true;
+                        continue;
+                    }
+                    if clean && state.dev_checkout.is_some()
+                        && frame["reason"] == "dev_reload" {
+                        reload_port = state.origin.lock().unwrap().as_deref()
+                            .and_then(|origin| tauri::Url::parse(origin).ok())
+                            .and_then(|url| url.port());
+                        if reload_port.is_some() {
+                            continue;
+                        }
+                    }
                     if frame["reason"] == "recovery" {
                         state.suspended.store(true, Ordering::SeqCst);
                     }
@@ -374,6 +441,40 @@ fn start(app: tauri::AppHandle, state: Arc<Backend>, launch_nonce: Option<String
                 _ => break None,
             }
         };
+        if restart_port.is_some() && !ready_received && !state.suspended.load(Ordering::SeqCst) {
+            state.reader_done.store(true, Ordering::SeqCst);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_title("Alice · 后端启动失败，请检查桌面日志");
+            }
+            return;
+        }
+        let can_restart = exit_status.as_ref().is_some_and(|status| status.success())
+            && !state.closing.load(Ordering::SeqCst) && !state.allow_exit.load(Ordering::SeqCst)
+            && !state.suspended.load(Ordering::SeqCst) && !state.maintenance_pending.load(Ordering::SeqCst)
+            && !state.update_pending.load(Ordering::SeqCst);
+        if can_restart {
+            if let Some(checkout) = state.dev_checkout.as_deref().filter(|_| reopen_after_exit) {
+                state.reader_done.store(true, Ordering::SeqCst);
+                if reopen_checkout_app(&app, checkout).is_err() {
+                    failure(&app, "Alice 已停止，请手动重新打开");
+                }
+                return;
+            }
+            if let Some(port) = reload_port {
+                // Reuse the origin so the webviews keep their draft, focus, and scroll position.
+                // The old child has exited and released the profile lease before the new spawn.
+                state.identity.lock().unwrap().take();
+                state.replies.lock().unwrap().clear();
+                state.launch_done.store(false, Ordering::SeqCst);
+                let result = start(app.clone(), state.clone(), None, Some(port));
+                state.launch_done.store(true, Ordering::SeqCst);
+                if result.is_err() {
+                    state.reader_done.store(true, Ordering::SeqCst);
+                    failure(&app, "Alice 本地后端重新启动失败，请检查本机日志");
+                }
+                return;
+            }
+        }
         if !state.update_pending.load(Ordering::SeqCst) { state.maintenance_pending.store(false, Ordering::SeqCst); }
         if state.update_pending.load(Ordering::SeqCst) {
             state.reader_done.store(true,Ordering::SeqCst);
@@ -407,7 +508,17 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let initial_nonce = args.windows(2).find(|pair| pair[0]=="--alice-update-nonce")
         .map(|pair|pair[1].clone()).filter(|value| value.len()==32 && value.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
-    let state = Arc::new(Backend::new());
+    let requested_checkout = args.windows(2).find(|pair| pair[0] == "--alice-dev-checkout")
+        .map(|pair| PathBuf::from(&pair[1]));
+    let checkout = match requested_checkout {
+        Some(path) => dev_checkout::validate(&path).map(Some),
+        None => dev_checkout::bundled_checkout(),
+    };
+    let (checkout, checkout_error) = match checkout {
+        Ok(path) => (path, None),
+        Err(error) => (None, Some(error)),
+    };
+    let state = Arc::new(Backend::new(checkout));
     let setup_state = state.clone();
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![maintenance::maintenance_action,updates::update_action,bubble::bubble_action])
@@ -438,8 +549,9 @@ fn main() {
         .setup(move |app| {
             bubble::initialize(app.handle())?;
             let navigation = setup_state.clone();
+            let title = if cfg!(debug_assertions) && setup_state.dev_checkout.is_some() { "Alice · 本地热更新" } else { "Alice" };
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("Alice")
+                .title(title)
                 .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
                 .inner_size(1100.0, 780.0)
                 .min_inner_size(760.0, 560.0)
@@ -454,11 +566,16 @@ fn main() {
                     }
                 })
                 .build()?;
+            if let Some(error) = checkout_error.as_deref() {
+                failure(app.handle(), error);
+                setup_state.launch_done.store(true, Ordering::SeqCst);
+                return Ok(());
+            }
             updates::start_scheduler(app.handle().clone(),setup_state.clone());
             let handle = app.handle().clone();
             let backend = setup_state.clone();
             thread::spawn(move || {
-                if start(handle.clone(), backend.clone(), initial_nonce).is_err() {
+                if start(handle.clone(), backend.clone(), initial_nonce, None).is_err() {
                     failure(&handle, "Alice 启动失败，请检查运行环境与日志后关闭窗口");
                 }
                 backend.launch_done.store(true, Ordering::SeqCst);

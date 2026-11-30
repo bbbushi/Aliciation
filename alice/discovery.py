@@ -711,35 +711,64 @@ class DiscoveryCoordinator:
             for key in ("interest_summary", "interest_enabled", "live_version"):
                 item.pop(key, None)
             cards.append(item)
-        budget = self._budget_locked()
         with self._guard:
-            task = copy.deepcopy(self._task)
             forum_check = copy.deepcopy(self._tieba_forum_check)
-        if task is None:
-            row = self.service.store.conn.execute("SELECT * FROM discovery_runs ORDER BY started_at DESC LIMIT 1").fetchone()
-            task = dict(row) if row else None
-        if task is not None:
-            task["reason_message"] = _reason(task.get("reason", ""))
-            task["diagnostic"] = _diagnostic(task.get("diagnostic"))
-            task["search_summary"] = _search_summary(task.get("search_summary"))
-        from .autonomy_policy import search_settings, search_quota_active
-        effective = search_settings(settings)
         return {"status": "ok", "dataset_id": self.dataset_id, "settings": public, "learning_preview": learning_preview,
-                "search_quota_testing": search_quota_active(settings), "platforms": platforms,
+                **self.observation_locked(settings),
                 "autonomous_scheduler": "lifecycle-v1",
                 "tieba_forum_check": forum_check,
                 "sharing_warning": "资料共享记录异常，已暂停本次会话的资料注入；普通聊天可继续，重新载入服务后再检查。" if self._sharing_failed else "",
-                "interests": interests, "task": task, "cards": cards,
+                "interests": interests, "cards": cards,
                 "discuss_card_id": self._pending["card_id"] if self._pending and self._pending["expires_at"] > now else None,
                 "discuss_expires_at": self._pending["expires_at"] if self._pending and self._pending["expires_at"] > now else None,
-                "budget": {"day": budget["day"], "queries_used": budget["queries"], "queries_limit": effective["daily_queries"],
-                           "models_used": budget["models"], "models_limit": effective["daily_models"],
-                           "network_used": budget["network"], "network_limit": effective["daily_network"],
-                           "bytes_used": budget["body_bytes"], "bytes_limit": _response_budget(effective),
-                           "shares_used": budget["shares"], "shares_limit": settings["daily_shares"],
-                           "memory_writes_used": self._memory_writes_locked(), "memory_writes_limit": settings["daily_memory_writes"]},
-                "storage": {"used_bytes": self.service.store.source_usage_bytes(), "limit_bytes": effective["source_pool_bytes"]},
                 "note": copy.deepcopy(self._note)}
+
+    def observation_locked(self, settings=None, *, history=False):
+        if settings is None:
+            _, settings = self._config_locked()
+        store = self.service.store
+        budget = self._budget_locked()
+        with self._guard:
+            task = copy.deepcopy(self._task)
+
+        def describe(row):
+            return {**row, "reason_message": _reason(row.get("reason", "")),
+                    "diagnostic": _diagnostic(row.get("diagnostic")),
+                    "search_summary": _search_summary(row.get("search_summary"))}
+
+        recent = []
+        if history:
+            # Foreground runs must belong to a GUI request or GUI background exploration.
+            recent = [describe(dict(row)) for row in store.conn.execute(
+                """SELECT id,state,phase,reason,started_at,finished_at,queries,cards,diagnostic,search_summary
+                   FROM discovery_runs AS r
+                   WHERE r.parent_request_id IS NULL
+                      OR EXISTS (SELECT 1 FROM channel_requests q WHERE q.request_id=r.parent_request_id AND q.channel_id='gui')
+                      OR EXISTS (SELECT 1 FROM exploration_runs e WHERE e.id=r.parent_request_id)
+                   ORDER BY started_at DESC,id DESC LIMIT 20""")]
+            if task is not None:
+                task = {key: task.get(key) for key in ("id", "state", "phase", "reason", "started_at", "finished_at",
+                                                      "queries", "cards", "diagnostic", "search_summary")}
+        elif task is None:
+            row = store.conn.execute("SELECT * FROM discovery_runs ORDER BY started_at DESC LIMIT 1").fetchone()
+            task = dict(row) if row else None
+        if recent and (task is None or recent[0]["started_at"] > (task.get("started_at") or 0)
+                       and task.get("state") not in ("queued", "running", "draining")):
+            task = recent[0]
+        from .autonomy_policy import search_settings, search_quota_active
+        effective = search_settings(settings)
+        result = {"task": describe(task) if task is not None else None,
+                  "search_quota_testing": search_quota_active(settings),
+                  "budget": {"day": budget["day"], "queries_used": budget["queries"], "queries_limit": effective["daily_queries"],
+                             "models_used": budget["models"], "models_limit": effective["daily_models"],
+                             "network_used": budget["network"], "network_limit": effective["daily_network"],
+                             "bytes_used": budget["body_bytes"], "bytes_limit": _response_budget(effective),
+                             "shares_used": budget["shares"], "shares_limit": settings["daily_shares"],
+                             "memory_writes_used": self._memory_writes_locked(), "memory_writes_limit": settings["daily_memory_writes"]},
+                  "storage": {"used_bytes": store.source_usage_bytes(), "limit_bytes": effective["source_pool_bytes"]}}
+        if history:
+            result.update(enabled=settings["enabled"], recent=recent)
+        return result
 
     def _memory_writes_locked(self):
         row = self.service.store.conn.execute("SELECT count FROM source_memory_writes WHERE day=?", (_day(),)).fetchone()

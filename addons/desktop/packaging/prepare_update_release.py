@@ -32,6 +32,8 @@ def main():
     latest = json.loads((DESKTOP / "build/latest-release.json").read_text())
     app = Path(latest["app"])
     report = json.loads(Path(latest["report"]).read_text())
+    if report.get("update_channel") == "local-checkout" or (app / "Contents/Resources/local-checkout.json").exists():
+        raise ValueError("A bundle linked to a local checkout cannot be published")
     public = (DESKTOP / "packaging/updater.pub").read_text().strip()
     if args.public.read_text().strip() != public:
         raise ValueError("Signing public key differs from the key embedded in Alice")

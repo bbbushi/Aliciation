@@ -360,9 +360,12 @@ class WorkerCoordinator(WorkerManagementMixin, WorkerRuntime):
                 return result
 
     def prepare_chat_locked(self, request):
+        from .conversation_mode import WORK
+
         if request.get('worker_target') is not None:
             self.validate_chat_target_locked(request)
-        if request.get('channel_id') != 'gui' or self.closing or self.paused:
+        if (request.get('channel_id') != 'gui' or request.get('conversation_mode') != WORK
+                or self.closing or self.paused):
             return None
         policies = {name: self._worker_policy_locked(name) for name in ('dsh-agent', 'claude-agent')}
         enabled = {name: bool(policy['enabled']) for name, policy in policies.items()}

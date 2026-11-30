@@ -12,7 +12,7 @@ import subprocess
 from .channels import ChannelError
 
 
-def open_registered_lab():
+def open_registered_lab(pair):
     root = Path.home() / ".alice-lab"
     registration = root / "launcher.json"
     try:
@@ -48,11 +48,13 @@ def open_registered_lab():
            and key not in {"LD_LIBRARY_PATH", "LD_LIBRARY_PATH_ORIG", "LD_PRELOAD", "ALICE_DESKTOP_NONCE"}}
     try:
         result = subprocess.run([str(python), "-I", str(script), "--open-from-alice"],
-                                cwd=script.parent, env=env, stdin=subprocess.DEVNULL,
+                                cwd=script.parent, env=env, input=json.dumps(pair).encode("ascii"),
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 timeout=12, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ChannelError(503, "lab_launch_failed", "未能确认 Lab 已打开，请稍后重试") from exc
+    if result.returncode == 2 and pair.get("mode") in ("thoughts", "sources"):
+        raise ChannelError(409, "lab_isolated_active", "Alice Lab 正在使用隔离实例，断开后可查看日常记录")
     if result.returncode != 0:
         raise ChannelError(503, "lab_launch_failed", "未能打开 Lab，请从终端启动查看状态")
     return {"status": "opened"}

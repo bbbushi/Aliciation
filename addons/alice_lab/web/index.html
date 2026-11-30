@@ -1,47 +1,64 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Alice Lab</title><link rel="stylesheet" href="/lab.css"><script src="/lab.js" defer></script></head>
+<title>Alice Lab</title>
+<link rel="stylesheet" href="/context-inspector/context-viewer.css">
+<link rel="stylesheet" href="/lab.css">
+<script src="/context-inspector/context-viewer.js" defer></script>
+<script src="/lab.js" defer></script></head>
 <body>
 <div class="shell">
   <aside class="rail">
-    <div class="brand"><div class="eyebrow">ALICE / WORKBENCH</div><h1>Alice Lab</h1>
-      <p class="muted rail-note">只读观察 Alice 的运行依据，或在独立档案中测试。</p></div>
+    <div class="brand"><h1>Alice Lab</h1></div>
     <nav id="topics" aria-label="观察模块">
-      <button data-topic="schedule" aria-pressed="true">调度权重</button>
-      <button data-topic="context">上下文</button>
-      <button data-topic="memory">记忆</button>
-      <button data-topic="questions">疑问</button>
-      <button data-topic="calls">模型调用</button>
-      <button data-topic="persona_operations">人格导入</button>
+      <button data-topic="overview" aria-pressed="true">运行总览</button>
+      <div class="nav-group" role="group" aria-labelledby="nav-runtime">
+        <span id="nav-runtime">模型与运行</span>
+        <button data-topic="context">上下文</button>
+        <button data-topic="calls">模型调用</button>
+        <button data-topic="tools">工具层</button>
+        <button data-topic="schedule">调度权重</button>
+      </div>
+      <div class="nav-group" role="group" aria-labelledby="nav-material">
+        <span id="nav-material">材料与活动</span>
+        <button data-topic="memory">记忆</button>
+        <button data-topic="questions">思想与探索</button>
+        <button data-topic="sources">联网资料与见闻</button>
+        <button data-topic="persona_library">人格导入</button>
+      </div>
     </nav>
+    <label class="compact-nav"><span class="sr-only">观察模块</span><select id="topic-select"></select></label>
     <div class="rail-foot">
       <p id="connection" class="muted" role="status">尚未连接</p>
-      <div id="connected-actions" class="rail-actions" hidden>
-        <a id="target" target="_blank" rel="noopener" hidden>打开隔离 Alice</a>
-        <button type="button" id="bench-entry" class="quiet">测试台</button>
-        <button type="button" id="disconnect" class="quiet">断开连接</button>
-      </div>
-      <button id="exit-lab" class="quiet" type="button">退出 Alice Lab</button>
+      <details class="session-menu">
+        <summary>连接操作</summary>
+        <div id="connected-actions" class="rail-actions" hidden>
+          <a id="target" target="_blank" rel="noopener" hidden>打开隔离 Alice</a>
+          <button type="button" id="bench-entry" class="quiet">测试台</button>
+          <button type="button" id="disconnect" class="quiet">断开连接</button>
+        </div>
+        <button id="exit-lab" class="quiet" type="button">退出 Alice Lab</button>
+      </details>
     </div>
   </aside>
 
   <main>
     <header class="top">
-      <div><h2 id="page-title">连接 Alice</h2><p id="page-sub" class="muted">从 Alice 的设置生成只读授权码，或启动独立测试实例。</p></div>
+      <div><h2 id="page-title">连接 Alice</h2><p id="page-sub" class="muted">观察日常 Alice，或启动独立测试实例。</p></div>
       <div class="top-actions"><span id="stamp" class="muted"></span><button id="refresh" type="button" hidden>刷新</button></div>
     </header>
 
     <section id="gate" aria-labelledby="gate-title">
       <h3 id="gate-title" class="sr-only">连接方式</h3>
       <div id="connection-choices" class="columns">
-        <form id="pair"><h4>观察日常 Alice</h4><p class="muted">从 Alice 的设置生成只读授权码。</p>
-          <label>授权码<input name="key" type="password" required autocomplete="off" placeholder="粘贴完整授权码"></label>
-          <button>连接日常实例</button></form>
+        <section aria-labelledby="live-connection-title">
+          <h4 id="live-connection-title">观察日常 Alice</h4>
+          <p class="muted">在 Alice 中选择「设置 → 外部观察 → 打开 Alice Lab」。</p>
+        </section>
         <form id="start"><h4>测试隔离 Alice</h4><p class="muted">使用全新档案，初始不继承模型凭据。</p>
           <label class="choice"><input name="relax" type="checkbox">放宽本次后台调度和额度</label>
           <button>启动隔离实例</button></form>
       </div>
-      <p class="muted foot-note">日常连接只读元数据；正文需在 Alice 单独勾选。授权 15 分钟过期，撤销后立即拒绝后续读取。</p>
+      <p class="muted foot-note">常规连接默认读取元数据。从 Alice 对应设置入口打开可查看正文或管理思想记录。授权有效期为 15 分钟。</p>
     </section>
 
     <section id="observe" aria-labelledby="observe-title" hidden>
@@ -50,7 +67,7 @@
       <div id="observations"></div>
       <details id="body-controls" hidden><summary>查看已授权的记忆正文</summary>
         <form id="body-form" class="actions">
-          <label>记忆 ID<input name="id" required maxlength="160"></label>
+          <label>选择记忆<select name="id" required></select></label>
           <button>读取正文</button>
         </form><div id="body-result" class="io" hidden></div>
       </details>
@@ -58,7 +75,7 @@
 
     <section id="controls" aria-labelledby="controls-title" hidden>
       <h3 id="controls-title">隔离测试</h3>
-      <p id="bench-note" class="muted" hidden>日常连接只读。测试台仅在隔离实例中可用。</p>
+      <p id="bench-note" class="muted" hidden>测试台仅在隔离实例中可用。</p>
       <div id="bench-body">
         <div class="actions">
           <button data-control="awake">开启后台（可计费）</button><button data-control="sleep">进入睡眠</button>

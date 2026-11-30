@@ -1195,6 +1195,9 @@ class MaintenanceRunner:
         service = self._service
         if self._chat_busy():
             return  # R09：聊天请求在途，本周期不领取维护任务
+        from .sleep_diary import settle
+        if settle(service, self._stop.is_set):
+            return
         with service._lock:
             queue_due_tasks(service.store, service.cfg)
             service.store.purge_expired_tidy_rollbacks()

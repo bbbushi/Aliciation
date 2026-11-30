@@ -148,7 +148,7 @@ pub async fn maintenance_action(window: WebviewWindow, app: tauri::AppHandle,
                 state.closing.store(false, Ordering::SeqCst);
                 *state.origin.lock().unwrap() = None;
                 *state.identity.lock().unwrap() = None;
-                let result = start(app.clone(), state.clone(), Some(nonce)).map_err(|_| "Alice 未能重新启动，请保留恢复点".to_string());
+                let result = start(app.clone(), state.clone(), Some(nonce), None).map_err(|_| "Alice 未能重新启动，请保留恢复点".to_string());
                 state.launch_done.store(true, Ordering::SeqCst);
                 result?;
                 Ok(json!({"status":"starting"}))

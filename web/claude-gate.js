@@ -22,7 +22,7 @@
     try { return JSON.stringify(input || {}, null, 2); }
     catch { return "(无法展示)"; }
   }
-  function canRead() { return !stopped && !document.hidden && !!box; }
+  function canRead() { return !stopped && !document.hidden && !!box && document.documentElement.dataset.conversationMode === "work"; }
   function controls() {
     if (!box) return;
     refreshButton.disabled = polling || answering || !canRead();

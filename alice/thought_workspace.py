@@ -99,6 +99,7 @@ def save_settings(store, patch):
     if not isinstance(patch, dict) or set(patch) - set(DEFAULTS):
         raise ValueError("设置字段无效")
     result = settings(store, effective=False)
+    previous = dict(result)
     previous_delivery = result["delivery"]
     if "wake_state" in patch and "enabled" in patch and patch["enabled"] != (patch["wake_state"] == "awake"):
         raise ValueError("清醒状态与旧探索开关冲突")
@@ -133,7 +134,11 @@ def save_settings(store, patch):
             "WHERE epoch=? AND status IN('queued','pending_next_chat','needs_review')",
             (result["delivery"], "pending_next_chat" if result["delivery"] == "next_chat" else "queued",
              time.time(), store.meta_get("session_epoch")))
-    store.meta_set("autonomy_settings", dump(result))
+    from .sleep_diary import observe
+    with store.source_transaction():
+        observe(store, previous)
+        store.meta_set("autonomy_settings", dump(result))
+        observe(store, result)
     event(store, "settings_changed", "settings", {"fields": sorted(patch)})
     return result
 
@@ -304,6 +309,15 @@ def question_rows(store, *, include_closed=False):
         sql += " AND status NOT IN('resolved','closed')"
     return store.conn.execute(sql + " ORDER BY updated_at DESC,id DESC LIMIT 500",
                               (store.meta_get("session_epoch") or "",)).fetchall()
+
+
+def observable_questions(store, *, include_closed=False):
+    return [row for row in question_rows(store, include_closed=include_closed)
+            if row["question"] and valid_basis(store, json.loads(row["basis"]))]
+
+
+def observable_stances(store):
+    return current_stance_rows(store, store.memory_rows(purpose="observer", scope="gui", kind="stance"))
 
 
 def public_question(row, *, full=False):

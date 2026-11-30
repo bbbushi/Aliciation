@@ -246,7 +246,7 @@ fn load_preferences(app: &tauri::AppHandle) -> Preferences {
 pub fn start_scheduler(app: tauri::AppHandle, backend: Arc<Backend>) {
     let updates=app.state::<Arc<Updates>>().inner().clone();
     *updates.preferences.lock().unwrap()=load_preferences(&app);
-    if cfg!(debug_assertions) || !cfg!(target_os="macos") || !cfg!(target_arch="aarch64") { return; }
+    if backend.dev_checkout.is_some() || cfg!(debug_assertions) || !cfg!(target_os="macos") || !cfg!(target_arch="aarch64") { return; }
     std::thread::spawn(move|| {
         std::thread::sleep(Duration::from_secs(30));
         let mut due=Instant::now();

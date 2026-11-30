@@ -83,11 +83,12 @@ class RequestTrace:
     # ---- 组装接入 ----
 
     def block(self, kind: str, name: str, content, *, source: dict | None = None,
-              estimated_tokens: int | None = None) -> int | None:
+              estimated_tokens: int | None = None, at_end: bool = False) -> int | None:
         """登记一个装配块；登记不向模型新增消息。返回块序号（空实现为 None）。
 
         content 始终留在请求内注册表供调用边界做位置匹配；是否进入事件
         由采集政策决定（默认只记 hash 与长度）。
+        at_end 用于宿主每次都移到消息末尾的材料。
         """
         frozen = freeze.freeze_text(content, capture="none", head_chars=0, body_max_chars=1)
         entry = {"seq": len(self._blocks), "kind": str(kind), "name": str(name)[:160],
@@ -103,7 +104,7 @@ class RequestTrace:
                 entry["content"] = content
             elif body.get("head") is not None:
                 entry["head"] = body["head"]
-        self._blocks.append(entry)
+        self._blocks.append({**entry, "at_end": True} if at_end else entry)
         data = {k: v for k, v in entry.items() if k != "content"}
         if entry.get("body_state") == "stored":
             data["content"] = entry["content"]  # 由 sink 落专属存储后剥离
@@ -119,6 +120,25 @@ class RequestTrace:
     def selections(self, pairs) -> None:
         for source_id, included, reason in pairs:
             self.selection(source_id, included, reason)
+
+    def tool(self, name, *, call_id, ordinal, state, reason=None, result=None):
+        """Record host decisions and receipt shape without keeping arguments or result text."""
+        with _guard(self, "tool_receipt"):
+            result_chars = len(result) if isinstance(result, str) else None
+            reported_problem = False
+            if result_chars is not None and result_chars <= 200_000 and result.lstrip().startswith("{"):
+                try:
+                    decoded = json.loads(result)
+                except (ValueError, RecursionError):
+                    decoded = None
+                reported_problem = isinstance(decoded, dict) and (
+                    bool(decoded.get("error")) or decoded.get("status") in
+                    ("blocked", "error", "failed", "cancelled", "unavailable", "timeout"))
+            self._emit("tool_receipt", {
+                "command": name if isinstance(name, str) and name.replace("_", "").isalnum() and len(name) <= 80 else None,
+                "ordinal": ordinal, "state": state, "reason": reason,
+                "result_chars": result_chars, "reported_problem": reported_problem,
+            }, parent={"call_id": call_id})
 
     # ---- 调用接入 ----
 
@@ -232,7 +252,8 @@ class PreparedCall:
                     "parameters": self._frozen_parameters})
                 input_snapshot = freeze.freeze_text(input_text, capture=capture,
                     head_chars=self._policy.head_chars, body_max_chars=self._policy.body_max_chars)
-            self._bindings, match_gaps = freeze.match_bindings(self._messages, self._trace._blocks)
+            blocks = sorted(self._trace._blocks, key=lambda block: block.get("at_end", False))
+            self._bindings, match_gaps = freeze.match_bindings(self._messages, blocks)
             binding_gaps = freeze.validate_bindings(self._bindings, self._frozen_messages["order"])
             self._trace._emit(EVENT_CALL_PREPARED, {
                 "call_id": self.call_id, "purpose": self.purpose,
@@ -317,6 +338,9 @@ class NullTrace:
         return None
 
     def selections(self, pairs):
+        return None
+
+    def tool(self, *args, **kwargs):
         return None
 
     def prepare_call(self, *, purpose, tool_round=0, messages=None, tools=None,

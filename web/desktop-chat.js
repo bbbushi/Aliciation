@@ -6,6 +6,12 @@
   let host = {}, epoch = null, cursor = 0, initial = false, syncing = false, sending = false;
   let ready = false, activity = null, lastSync = 0, lastState = 0, composing = false;
   let uncertain = null, live = null, draftVersion = 0, epochWarning = false;
+  window.addEventListener("alice:before-dev-reload", (event) => {
+    if (sending || uncertain || composing) event.preventDefault();
+  });
+  window.addEventListener("alice:before-dev-reopen", (event) => {
+    if (uncertain && !sending) event.preventDefault();
+  });
   let followLatest = true, followFrame = null, scrollIntentUntil = 0, scrollPointer = false, touchY = null;
   let sourceTimer = null;
   let syncController = null;

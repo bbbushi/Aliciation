@@ -20,6 +20,7 @@ from .llm import (apply_provider_parameters, chat, finish_observed_attempt, prep
 from .store import Store
 from .steps import drive
 from .worker_context import merge_worker_refs
+from . import conversation_mode
 from . import capability_registry, reply_annotation_review, reply_sections
 
 from .capability_registry import sdk_group
@@ -258,7 +259,7 @@ def chat_turn_steps(store: Store, client, cfg: Config, user_text: str,
               on_reply_saved=None,
               source_packet_ids=(), source_scope="gui", source_usage_out: dict | None = None,
               source_allow_external_recall=False, search_session=None, worker_session=None, tool_round_limit=4,
-              working_set=None, reply_cache=None, store_lock=None):
+              working_set=None, reply_cache=None, store_lock=None, mode=conversation_mode.DAILY):
     ts = ts if ts is not None else time.time()
     started_at = time.monotonic()
     request_id = request_id or uuid.uuid4().hex
@@ -267,6 +268,7 @@ def chat_turn_steps(store: Store, client, cfg: Config, user_text: str,
     from . import context_observation
     ctx_trace = context_observation.begin_request(store, cfg, request_id=request_id,
                                                   scope=source_scope)
+    tool_parent = None
     def request_blocks():
         blocks = [{"kind": b.kind, "name": b.name, "estimated_tokens": b.tokens}
                   for manifest in manifests for b in manifest.blocks]
@@ -276,12 +278,14 @@ def chat_turn_steps(store: Store, client, cfg: Config, user_text: str,
                                                    for t in active_tools)})
         return blocks
     def observe(purpose, **extra):
+        nonlocal tool_parent
         basis = None
         if purpose in {"main", "main_stream", "main_fallback"}:
             if persona_registry is not None:
                 expression_meta["persona_projection"] = {
                     "projection_strategy": "core_registry", **persona_registry.metadata()}
             basis = {"persona": copy.deepcopy(persona_basis), "history_selection": boundary,
+                     "conversation_mode": mode,
                      "interaction": interaction_meta,
                      "capability_registry": capability_registry.metadata(active_tools),
                      "prefix_policy": (prefix_plan.metadata() if prefix_plan is not None
@@ -301,6 +305,7 @@ def chat_turn_steps(store: Store, client, cfg: Config, user_text: str,
                     tools=active_tools or None,
                     parameters=parameters,
                     capture_body=reply_session is None or reply_session.loaded is None)
+                tool_parent = extra["trace_call"].call_id
         return {"store": store, "purpose": purpose, "request_id": request_id, "context": basis, **extra}
     usage_out = usage_out if usage_out is not None else {}
     def attempt_usage(detail=None):
@@ -319,9 +324,10 @@ def chat_turn_steps(store: Store, client, cfg: Config, user_text: str,
     # simply because a permanent conversation happens to be active.
     source_limits = store.source_limits()
     history_limit = max(0, cfg.context.recent_turns - 1)
-    worker_refs = store.worker_history_refs(history_limit, scope=source_scope)
+    allow_worker_history = mode == conversation_mode.WORK and source_scope == "gui"
+    worker_refs = store.worker_history_refs(history_limit, scope=source_scope) if allow_worker_history else []
     packet_ids = list(dict.fromkeys(list(source_packet_ids)
-        + store.worker_history_sources(history_limit, scope=source_scope)))
+        + (store.worker_history_sources(history_limit, scope=source_scope) if allow_worker_history else [])))
     for key in ("chat_material_limit", "chat_dependency_limit"):
         limit = source_limits[key]
         if limit is not None and len(packet_ids) > limit:
@@ -465,7 +471,7 @@ def chat_turn_steps(store: Store, client, cfg: Config, user_text: str,
                 "本轮可追问的近期回复（按时间从近到远，仅定位；对象不明确时先澄清）："
                 + json.dumps(reply_session.index(), ensure_ascii=False)})
     from . import thought_workspace
-    if source_scope == "gui":
+    if source_scope == "gui" and mode == conversation_mode.DAILY:
         thought_session = thought_workspace.ThoughtSession(store, source_context)
         source_context["thought_session"] = thought_session
         tools += [t for t in thought_workspace.tools(source_scope)
@@ -480,14 +486,14 @@ def chat_turn_steps(store: Store, client, cfg: Config, user_text: str,
             '材料：' + json.dumps(transform_inputs, ensure_ascii=False)})
     if search_session is not None:
         extra_messages.append({"role": "system", "content": search_session.description()})
-    if source_scope != "gui":
+    if not allow_worker_history:
         worker_session = None
     worker_names = set()
     if worker_session is not None:
         tools += worker_session.tools
         worker_names = {tool["function"]["name"] for tool in worker_session.tools}
         extra_messages.append({"role": "system", "content": worker_session.description()})
-    extra_messages.append({"role": "system", "content": capability_registry.catalogue(tools)})
+    extra_messages.append({"role": "system", "content": capability_registry.catalogue(tools, mode=mode)})
     explicit_capability = capability_registry.explicit_request(user_text, tools)
     if explicit_capability is not None:
         extra_messages.append({"role": "system", "content":
@@ -511,7 +517,7 @@ def chat_turn_steps(store: Store, client, cfg: Config, user_text: str,
             has_registry=_plan_registry, source_packet_count=source_packet_count,
             continued_count=continued_count, worker_ref_count=_plan_worker_refs,
             external_recall_allowed=_plan_external_recall,
-            source_dependent=bool(source_packet_count or _plan_worker_refs))
+            source_dependent=bool(source_packet_count or _plan_worker_refs), mode=mode)
 
     prefix_plan = None
     prefix_plan_out: list = []
@@ -571,6 +577,7 @@ def chat_turn_steps(store: Store, client, cfg: Config, user_text: str,
         protect_recent_history=bool(persona_snapshot and (persona_snapshot.get("expression_package")
                 or persona_snapshot.get("format_version") == "persona-material-v1")),
         continue_sources=True,
+        allow_worker_history=allow_worker_history,
         prefix_plan_factory=_prefix_plan_factory,
         prefix_plan_out=prefix_plan_out, compact_block=compact_block_text)
     prefix_plan = prefix_plan_out[0] if prefix_plan_out else None
@@ -692,15 +699,15 @@ def chat_turn_steps(store: Store, client, cfg: Config, user_text: str,
             raise ValueError("前情材料超过已预留预算；未执行主模型调用")
         # The current user remains last, with the complete selected history intact.
         messages[-1:-1] = [envelope, material]
-        manifests[0].add("stable", "current_request_recap_status", envelope["content"])
-        manifests[0].add("background", "current_request_recap", recap_block)
+        manifests[0].add("stable", "current_request_recap_status", envelope["content"], before_current_user=True)
+        manifests[0].add("background", "current_request_recap", recap_block, before_current_user=True)
     if persona_registry is not None:
         # 注册表目录：宿主标识资料块，插在当前用户消息之前（注册表设计 §2/§4）
         registry_block = persona_registry.catalogue_block()
         if registry_block:
             messages[-1:-1] = [{"role": "system", "content": registry_block}]
             for manifest in manifests:
-                manifest.add("background", "persona_registry", registry_block)
+                manifest.add("background", "persona_registry", registry_block, before_current_user=True)
     messages.extend(extra_messages)
     for manifest in manifests:
         for extra in extra_messages:
@@ -715,7 +722,8 @@ def chat_turn_steps(store: Store, client, cfg: Config, user_text: str,
         # 组装接入·块登记：清单是同一记录的投影；锚/工具轮重建消息后按内容现算位置
         for manifest in manifests:
             for blk in manifest.blocks:
-                ctx_trace.block(blk.kind, blk.name, blk.content, estimated_tokens=blk.tokens)
+                ctx_trace.block(blk.kind, blk.name, blk.content, estimated_tokens=blk.tokens,
+                                at_end=blk.name == "expression_anchor")
     reply, final_sections = "", None
     model_answer = None
     format_audit = {"status": "not_evaluated"}
@@ -938,20 +946,29 @@ def chat_turn_steps(store: Store, client, cfg: Config, user_text: str,
                 ],
             }
         ]
-        for tc in msg.tool_calls:
+        for ordinal, tc in enumerate(msg.tool_calls, 1):
+            def tool_event(state, reason=None, result=None):
+                if ctx_trace is not None:
+                    ctx_trace.tool(tc.function.name, call_id=tool_parent, ordinal=ordinal,
+                                   state=state, reason=reason, result=result)
             if memory_session is not None and not memory_session.valid():
+                tool_event("skipped", "memory_changed")
                 reply = "本轮记忆或历史资料已变更或失效，需要重新取得当前资料后再谈。"
                 break
             if persona_registry is not None and not persona_registry.valid():
+                tool_event("skipped", "persona_changed")
                 reply = "本轮人格分层已变更或失效，需要重新核对后再谈。"
                 break
             if not growth_valid():
+                tool_event("skipped", "growth_changed")
                 reply = "本轮人格或前情所依赖的资料已变更或失效，需要按当前依据重新回应。"
                 break
             if not worker_sources_valid():
+                tool_event("skipped", "worker_source_changed")
                 reply = "这轮协作任务资料已失效或被撤回，不能继续使用正文。"
                 break
             if not source_packets_valid():
+                tool_event("skipped", "source_changed")
                 reply = SOURCE_UNAVAILABLE_REPLY
                 break
             if on_tool and tc.function.name != reply_sections.TOOL_NAME:
@@ -964,6 +981,8 @@ def chat_turn_steps(store: Store, client, cfg: Config, user_text: str,
                 persona_registry.remaining_tokens = available
             try:
                 args, validation = capability_registry.parse_call(tc.function.name, tc.function.arguments, active_tools)
+                if validation is None:
+                    tool_event("entered")
                 if validation is not None:
                     result = json.dumps(validation, ensure_ascii=False)
                 elif reply_session is not None and tc.function.name == reply_sections.TOOL_NAME:
@@ -982,6 +1001,9 @@ def chat_turn_steps(store: Store, client, cfg: Config, user_text: str,
                 else:
                     result = dispatch_tool(store, tc.function.name, args, source_context=source_context,
                                            remaining_tokens=available)
+            except BaseException:
+                tool_event("interrupted")
+                raise
             finally:
                 # A failed recall can have already persisted its source boundary.
                 # Report it even if a later counter/tool operation raises.
@@ -989,6 +1011,9 @@ def chat_turn_steps(store: Store, client, cfg: Config, user_text: str,
             messages = messages + [{"role": "tool", "tool_call_id": tc.id, "content": result}]
             for manifest in manifests:
                 manifest.add("tool_result", tc.function.name, result)
+            if ctx_trace is not None:
+                ctx_trace.block("tool_result", tc.function.name, result, estimated_tokens=_ctx.estimate_tokens(result))
+            tool_event("rejected" if validation else "returned", validation.get("error") if validation else None, result)
     delivery_workers_valid = worker_sources_valid()
     delivery_memory_valid = memory_session is None or memory_session.valid()
     delivery_growth_valid = growth_valid()
@@ -1146,7 +1171,7 @@ def _review_annotation_steps(store, client, cfg, raw, user_text, manifest, reque
 
     audit = {"status": "skipped_draft"}
     try:
-        recent = [b for b in manifest.blocks if b.kind == "history"][:-1][-2:]
+        recent = [b for b in manifest.blocks if b.kind == "history"][-2:]
         history = [{"role": b.name, "text": b.content[-640:]} for b in recent if b.content]
         receipts = reply_sections._search_receipts(store, store.meta_get("session_epoch"), request_id)
         prepared = reply_annotation_review.prepare(raw, user_text, history, receipts)

@@ -17,6 +17,7 @@ from .maintenance import SCHEMA as MAINTENANCE_SCHEMA, MaintenanceStoreMixin
 from .worker_context import SCHEMA as WORKER_CONTEXT_SCHEMA, WORKER_SHADOW, WorkerStoreMixin
 from .thought_workspace import SCHEMA as THOUGHT_SCHEMA
 from .autonomy_v2.schema import SCHEMA as AUTONOMY_V2_SCHEMA
+from .sleep_diary import SCHEMA as DIARY_SCHEMA
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -160,6 +161,7 @@ class Store(MaintenanceStoreMixin, LearningStoreMixin, WorkerStoreMixin, Observa
         self.conn.executescript(MAINTENANCE_SCHEMA)
         self.conn.executescript(THOUGHT_SCHEMA)
         self.conn.executescript(AUTONOMY_V2_SCHEMA)
+        self.conn.executescript(DIARY_SCHEMA)
         if "basis" not in {row["name"] for row in self.conn.execute("PRAGMA table_info(v2_contact_intents)")}:
             with self.conn:
                 self.conn.execute("ALTER TABLE v2_contact_intents ADD COLUMN basis TEXT")

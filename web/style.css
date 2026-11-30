@@ -125,6 +125,34 @@ html[data-theme=room] .msg.assistant .txt { max-width: 88%; background: #101b2ec
 .chat footer { padding: 14px max(28px, calc((100% - 760px) / 2)) max(15px, env(safe-area-inset-bottom)); flex-shrink: 0; }
 .composer { display: flex; align-items: flex-end; gap: 10px; background: #121e32; padding: 12px; border: 2px solid #364b78; border-radius: 10px; box-shadow: 0 4px 16px #00000044; }
 .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px #638dff22; }
+.composer-commands {
+  position: absolute;
+  inset: auto auto calc(100% + 8px) 0;
+  z-index: 5;
+  width: min(100%, 340px);
+  max-height: min(16rem, 45dvh);
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink);
+  background: var(--card);
+  box-shadow: 0 8px 24px #0003;
+}
+.composer-commands [role="option"] {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.composer-commands [aria-selected="true"] { background: var(--accent-soft); }
+.composer-commands code { color: var(--accent); font: 600 13px var(--mono); }
+.composer-commands span, .composer-command-status { color: var(--muted); font-size: 12px; }
+.composer-command-status { margin: 0; }
+.composer-command-status:not(:empty) { margin-bottom: 6px; }
 .composer-worker-reference { display: flex; align-items: center; gap: 8px; min-width: 0; margin-bottom: 8px; padding: 7px 9px 7px 12px; border: 1px solid var(--line); border-left: 3px solid #75b7b0; border-radius: 8px; background: var(--card); }
 .composer-worker-open { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 0; border: 0; background: transparent; text-align: left; }
 #composer-worker-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 13px; }
@@ -383,8 +411,8 @@ html[data-theme=room] .msg.assistant .txt { max-width: 88%; background: #101b2ec
 #settings-modal #thought-settings > details:not(.settings-group) { padding: 14px 0; border-top: 1px solid var(--line); font-size: 13px; }
 #observer-settings .settings-page-head h3 { margin: 0; font-size: 14px; }
 #observer-settings #lab-open { min-height: 40px; }
-#lab-pairing-form .lab-body-choice { display: flex; align-items: flex-start; gap: 9px; }
-#lab-pairing-form .lab-body-choice input { flex: 0 0 auto; width: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--accent); }
+#lab-body-options .lab-body-controls { display: grid; gap: 12px; margin-top: 12px; }
+#lab-body-options .settings-actions { flex-wrap: wrap; }
 #settings-modal .settings-body:has(> .discovery-settings:not(.hidden)) { overflow: hidden; }
 #settings-modal .discovery-settings { flex: 1 1 0; min-height: 0; gap: 12px; }
 @media (max-width: 800px) {

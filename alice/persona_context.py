@@ -198,8 +198,7 @@ def load_persona_snapshot() -> dict | None:
     return parse_snapshot(paths.PERSONA_FILE.read_text(encoding="utf-8"))
 
 
-def _style_items(snapshot: dict) -> list[str]:
-    out = []
+def _style_sections(snapshot: dict):
     for key in ("底色 · 气质与风格", "底色 · 情境反应"):
         entries, buf = [], []
         for line in snapshot["sections"].get(key, "").splitlines():
@@ -211,8 +210,11 @@ def _style_items(snapshot: dict) -> list[str]:
             buf.append(line)
         if buf:
             entries.append("\n".join(buf).strip())
-        out.extend(item for item in entries if item)
-    return out
+        yield key.removeprefix("底色 · "), [item for item in entries if item]
+
+
+def _style_items(snapshot: dict) -> list[str]:
+    return [item for _, entries in _style_sections(snapshot) for item in entries]
 
 
 def _select(items: list[str], budget: int, header: str, label: str,
